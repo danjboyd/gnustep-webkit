@@ -730,6 +730,24 @@ test_load_failure() {
 }
 
 # =====================================================================
+test_load_failure_url() {
+  echo "[test_load_failure_url]"
+  setup_demo loadfailurl || return
+  local bad="http://this-host-does-not-exist-12345.invalid/"
+  send_cmd "GOTO $bad"
+  # The failure names the page: NSURLErrorFailingURLErrorKey in the
+  # error's userInfo, which the demo logs as WKDEMO_FAILED: <url>.
+  local end=$(( $(date +%s) + 15 ))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    if grep -q "^WKDEMO_FAILED:" "$TEST_LOG" 2>/dev/null; then break; fi
+    sleep 0.2
+  done
+  local got=$(grep -m1 "^WKDEMO_FAILED:" "$TEST_LOG" 2>/dev/null)
+  assert_eq "failed navigation carries its URL" "$got" "WKDEMO_FAILED: $bad"
+  teardown_demo
+}
+
+# =====================================================================
 test_scroll_wheel() {
   echo "[test_scroll_wheel]"
   setup_demo scroll || return
@@ -865,7 +883,7 @@ TESTS="${1:-load drag_select resize_repaint paste \
               custom_scheme back_forward \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
-              load_failure scroll_wheel visited_link_history user_agent \
+              load_failure load_failure_url scroll_wheel visited_link_history user_agent \
               window_size_propagation promise_resolution dom_storage \
               cookie_roundtrip snapshot}"
 start_xvfb
