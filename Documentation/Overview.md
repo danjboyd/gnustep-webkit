@@ -52,11 +52,11 @@ something else entirely) slot in without touching the public API.
 
 | Apple API | Status | Notes |
 | --- | --- | --- |
-| `WKWebView` (`NSView` subclass) | ✅ | load URL/HTML/data, navigate, JS eval, scroll, click, drag, paste |
+| `WKWebView` (`NSView` subclass) | ✅ | load URL/HTML/data, navigate, JS eval, scroll, click, drag, paste; `drawsBackground` (KVC) for a transparent view |
 | `WKWebViewConfiguration` | ✅ | preferences, UCC, processPool, websiteDataStore, scheme handlers |
-| `WKNavigationDelegate` | ✅ | start / commit / finish / fail (provisional & post-commit) |
+| `WKNavigationDelegate` | ✅ | start / commit / finish / fail (provisional & post-commit); `decidePolicyForNavigationAction:` (Allow / Cancel; Download cancels; the target frame is always the main frame, or nil for a new window). `decidePolicyForNavigationResponse:` is not called yet |
 | `WKUIDelegate` | ✅ | alert / confirm / prompt; `NSAlert` fallback if not implemented |
-| `WKUserContentController` | ✅ | user scripts + named JS message handlers + content rule lists |
+| `WKUserContentController` | ✅ | user scripts + named JS message handlers + content rule lists (added or removed at any time; a change applies from the next load) |
 | `WKUserScript` | ✅ | document-start and document-end injection times |
 | `WKScriptMessage(Handler)` | ✅ | `window.webkit.messageHandlers.NAME.postMessage(...)` |
 | `WKPreferences` | ✅ | JavaScript on/off, minimum font size, etc. |

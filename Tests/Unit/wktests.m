@@ -11,6 +11,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #include <stdio.h>
+#include <unistd.h>
 
 /* Re-declare the small slice of internal API we need to drive the
  * value types from outside the framework's own implementation files. */
@@ -26,6 +27,68 @@
 @interface WKUserContentController (_Test)
 - (NSArray *)_handlers;
 - (NSArray *)_ruleLists;
+- (void)_addWebView:(WKWebView *)webView;
+- (void)_removeWebView:(WKWebView *)webView;
+@end
+@interface WKContentRuleList (_Test)
+- (instancetype)_initWithIdentifier:(NSString *)ident filter:(void *)filter;
+@end
+/* WKWebView's side of the engine's navigation-policy question
+ * (GSWebKitBackendHost). */
+@interface WKWebView (_Test)
+- (BOOL)backendWantsNavigationPolicy:(id)backend;
+- (void)backend:(id)backend
+    decidePolicyForNavigationToURL:(NSURL *)url
+                    navigationType:(NSInteger)type
+                       isNewWindow:(BOOL)isNewWindow
+                          decision:(void (^)(BOOL allow))decide;
+@end
+
+/* Stands in for a WKWebView using a WKUserContentController: counts
+ * rule-list changes and keeps the last list it was given. */
+@interface _TestRuleListView : NSObject
+{
+@public
+  int changes;
+  NSArray *last;
+}
+@end
+@implementation _TestRuleListView
+- (void)_userContentRuleListsDidChange:(WKUserContentController *)c
+{
+  changes++;
+  [last release];
+  last = [[c _ruleLists] copy];
+}
+- (void)dealloc { [last release]; [super dealloc]; }
+@end
+
+/* A navigation delegate that records what it was asked and answers
+ * with a set policy. */
+@interface _TestPolicyDelegate : NSObject <WKNavigationDelegate>
+{
+@public
+  WKNavigationAction *asked;
+  WKNavigationActionPolicy answer;
+  int calls;
+}
+@end
+@implementation _TestPolicyDelegate
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationAction:(WKNavigationAction *)action
+                    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
+{
+  (void)webView;
+  calls++;
+  [asked release];
+  asked = [action retain];
+  decisionHandler(answer);
+}
+- (void)dealloc { [asked release]; [super dealloc]; }
+@end
+@interface _TestNoPolicyDelegate : NSObject <WKNavigationDelegate>
+@end
+@implementation _TestNoPolicyDelegate
 @end
 @interface WKSecurityOrigin (_Test)
 - (instancetype)_initWithProtocol:(NSString *)protocol
@@ -57,6 +120,8 @@
 @interface WKWebsiteDataStore (_Test)
 - (void *)_networkSession;
 @end
+/* The shared GLib pump (GSWebKitWPE.m). */
+extern BOOL GSWebKitGLibPumpIsRunning(void);
 /* WPE's own answer, not ours: is this session in memory only? */
 extern int webkit_network_session_is_ephemeral(void *session);
 @interface WKScriptMessage (_Test)
@@ -515,6 +580,127 @@ static void test_WKUserContentController_ruleList(void)
   EXPECT([[ucc _ruleLists] count] == 0, "removeAll on empty is safe");
 }
 
+/* Adding or removing a rule list after a web view exists reaches that
+ * view (and so the engine), as Mail's "Load images" needs; a view that
+ * has gone away hears nothing. */
+static void test_WKUserContentController_ruleListChanges(void)
+{
+  fprintf(stderr, "[WKUserContentController rule-list changes reach views]\n");
+  WKUserContentController *ucc =
+      [[[WKUserContentController alloc] init] autorelease];
+  _TestRuleListView *v = [[_TestRuleListView new] autorelease];
+  WKContentRuleList *rl =
+      [[[WKContentRuleList alloc] _initWithIdentifier:@"block-remote" filter:NULL] autorelease];
+  [ucc _addWebView:(WKWebView *)v];
+
+  [ucc addContentRuleList:rl];
+  EXPECT(v->changes == 1 && [v->last count] == 1 && [v->last objectAtIndex:0] == rl,
+         "add reaches the view with the list");
+  [ucc addContentRuleList:rl];
+  EXPECT(v->changes == 1 && [[ucc _ruleLists] count] == 1,
+         "adding the same list twice is a no-op");
+  [ucc removeContentRuleList:rl];
+  EXPECT(v->changes == 2 && [v->last count] == 0,
+         "remove reaches the view with no lists");
+  [ucc removeContentRuleList:rl];
+  EXPECT(v->changes == 2, "removing an absent list is a no-op");
+  [ucc addContentRuleList:rl];
+  [ucc removeAllContentRuleLists];
+  EXPECT(v->changes == 4 && [v->last count] == 0, "removeAll reaches the view");
+
+  [ucc _removeWebView:(WKWebView *)v];
+  [ucc addContentRuleList:rl];
+  EXPECT(v->changes == 4, "a removed view hears nothing");
+}
+
+/* WKWebView turns the engine's policy question into
+ * webView:decidePolicyForNavigationAction:decisionHandler:.  The view
+ * is allocated but not initialised: this path uses only the delegate
+ * and the current URL, and needs no engine. */
+static void test_WKWebView_navigationPolicy(void)
+{
+  fprintf(stderr, "[WKWebView navigation policy]\n");
+  WKWebView *wv = [WKWebView alloc];   /* deliberately leaked: never initialised */
+  NSURL *u = [NSURL URLWithString:@"https://example.org/a?b=1"];
+  __block int answers = 0;
+  __block BOOL allowed = NO;
+  void (^decide)(BOOL) = ^(BOOL allow) { answers++; allowed = allow; };
+
+  EXPECT([wv backendWantsNavigationPolicy:nil] == NO, "no delegate: engine is not asked");
+  _TestNoPolicyDelegate *none = [[_TestNoPolicyDelegate new] autorelease];
+  [wv setNavigationDelegate:none];
+  EXPECT([wv backendWantsNavigationPolicy:nil] == NO,
+         "delegate without decidePolicy: engine is not asked");
+
+  _TestPolicyDelegate *d = [[_TestPolicyDelegate new] autorelease];
+  [wv setNavigationDelegate:d];
+  EXPECT([wv backendWantsNavigationPolicy:nil] == YES, "policy delegate: engine asks");
+
+  d->answer = WKNavigationActionPolicyCancel;
+  [wv backend:nil decidePolicyForNavigationToURL:u
+               navigationType:WKNavigationTypeLinkActivated
+                  isNewWindow:NO decision:decide];
+  EXPECT(d->calls == 1, "delegate asked once");
+  EXPECT([d->asked navigationType] == WKNavigationTypeLinkActivated, "type LinkActivated");
+  EXPECT([[[d->asked request] URL] isEqual:u], "request.URL is the link");
+  EXPECT([d->asked targetFrame] != nil && [[d->asked targetFrame] isMainFrame],
+         "same-window navigation targets the main frame");
+  EXPECT(answers == 1 && allowed == NO, "Cancel cancels");
+
+  d->answer = WKNavigationActionPolicyAllow;
+  [wv backend:nil decidePolicyForNavigationToURL:u
+               navigationType:WKNavigationTypeOther
+                  isNewWindow:YES decision:decide];
+  EXPECT([d->asked navigationType] == WKNavigationTypeOther, "type Other");
+  EXPECT([d->asked targetFrame] == nil, "new-window request has no target frame");
+  EXPECT(answers == 2 && allowed == YES, "Allow allows");
+
+  d->answer = WKNavigationActionPolicyDownload;
+  [wv backend:nil decidePolicyForNavigationToURL:u
+               navigationType:WKNavigationTypeFormSubmitted
+                  isNewWindow:NO decision:decide];
+  EXPECT(answers == 3 && allowed == NO, "Download (unsupported) does not navigate");
+
+  [wv setNavigationDelegate:nil];
+}
+
+/* A store operation completes with no web view in the process: the
+ * first one starts the shared GLib pump.  Before, the pump belonged to
+ * each view, so Mail's compile-before-any-view never completed.  Must
+ * run before anything else in this tool starts the pump. */
+static void test_WKContentRuleListStore_compileWithoutView(void)
+{
+  fprintf(stderr, "[WKContentRuleListStore compiles with no web view]\n");
+  EXPECT(GSWebKitGLibPumpIsRunning() == NO, "pump not running before first use");
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+      [NSString stringWithFormat:@"wktests-rules-%d", (int)getpid()]];
+  [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:NULL];
+  WKContentRuleListStore *store =
+      [WKContentRuleListStore storeForURL:[NSURL fileURLWithPath:dir]];
+  __block BOOL done = NO;
+  __block BOOL gotList = NO;
+  [store compileContentRuleListForIdentifier:@"block-remote"
+                      encodedContentRuleList:
+      @"[{\"trigger\":{\"url-filter\":\"^https?://\"},\"action\":{\"type\":\"block\"}}]"
+                           completionHandler:^(WKContentRuleList *list, NSError *error) {
+    (void)error;
+    gotList = (list != nil);
+    done = YES;
+  }];
+  EXPECT(GSWebKitGLibPumpIsRunning(), "first store operation starts the pump");
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
+  while (!done && [deadline timeIntervalSinceNow] > 0) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  }
+  EXPECT(done, "compile completes with no web view (10 s limit)");
+  EXPECT(gotList, "compile returns a rule list");
+  [[NSFileManager defaultManager] removeItemAtPath:dir error:NULL];
+}
+
 static void test_WKContentRuleListStore(void)
 {
   fprintf(stderr, "[WKContentRuleListStore]\n");
@@ -584,6 +770,9 @@ int main(int argc, const char *argv[])
 {
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
 
+  /* First: it checks that nothing has started the GLib pump yet. */
+  test_WKContentRuleListStore_compileWithoutView();
+
   /* Existing tests */
   test_WKWebViewConfiguration_defaults();
   test_WKWebViewConfiguration_copy();
@@ -619,6 +808,8 @@ int main(int argc, const char *argv[])
   test_WKUserScript_defaults();
   test_WKContentWorld_defaultClient();
   test_WKUserContentController_ruleList();
+  test_WKUserContentController_ruleListChanges();
+  test_WKWebView_navigationPolicy();
   test_WKContentRuleListStore();
   test_WKDownload();
   test_WKWebViewConfiguration_processPool_swap();

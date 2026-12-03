@@ -37,6 +37,7 @@
   NSMutableArray *_userScripts;
   NSMutableArray *_handlers;
   NSMutableArray *_ruleLists;
+  NSMutableArray *_webViews;   /* NSValue, nonretained: views using this controller */
 }
 
 - (instancetype)init
@@ -46,6 +47,7 @@
     _userScripts = [[NSMutableArray alloc] init];
     _handlers    = [[NSMutableArray alloc] init];
     _ruleLists   = [[NSMutableArray alloc] init];
+    _webViews    = [[NSMutableArray alloc] init];
   }
   return self;
 }
@@ -65,22 +67,57 @@
   [_userScripts release];
   [_handlers release];
   [_ruleLists release];
+  [_webViews release];
   [super dealloc];
 }
 
 - (void)addContentRuleList:(WKContentRuleList *)list
 {
-  if (list != nil) [_ruleLists addObject:list];
+  if (list == nil || [_ruleLists indexOfObjectIdenticalTo:list] != NSNotFound) return;
+  [_ruleLists addObject:list];
+  [self _ruleListsDidChange];
 }
 
 - (void)removeContentRuleList:(WKContentRuleList *)list
 {
-  if (list != nil) [_ruleLists removeObject:list];
+  if (list == nil || [_ruleLists indexOfObjectIdenticalTo:list] == NSNotFound) return;
+  [_ruleLists removeObjectIdenticalTo:list];
+  [self _ruleListsDidChange];
 }
 
 - (void)removeAllContentRuleLists
 {
+  if ([_ruleLists count] == 0) return;
   [_ruleLists removeAllObjects];
+  [self _ruleListsDidChange];
+}
+
+/* Each web view made with this controller hears about rule-list
+ * changes, so adding or removing a list at run time reaches the engine
+ * (for the next load), as on Apple. */
+- (void)_addWebView:(WKWebView *)webView
+{
+  if (webView != nil) [_webViews addObject:[NSValue valueWithNonretainedObject:webView]];
+}
+
+- (void)_removeWebView:(WKWebView *)webView
+{
+  NSUInteger i = [_webViews count];
+  while (i-- > 0) {
+    if ([[_webViews objectAtIndex:i] nonretainedObjectValue] == webView) {
+      [_webViews removeObjectAtIndex:i];
+    }
+  }
+}
+
+- (void)_ruleListsDidChange
+{
+  NSArray *views = [[_webViews copy] autorelease];
+  NSEnumerator *e = [views objectEnumerator];
+  NSValue *v;
+  while ((v = [e nextObject]) != nil) {
+    [[v nonretainedObjectValue] _userContentRuleListsDidChange:self];
+  }
 }
 
 - (NSArray *)_ruleLists
