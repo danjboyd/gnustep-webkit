@@ -16,6 +16,7 @@
   WKPreferences *_preferences;
   WKUserContentController *_userContentController;
   WKWebsiteDataStore *_websiteDataStore;
+  WKWebpagePreferences *_defaultWebpagePreferences;
   NSString *_applicationNameForUserAgent;
   BOOL _suppressesIncrementalRendering;
   BOOL _allowsAirPlayForMediaPlayback;
@@ -42,6 +43,7 @@
     _preferences           = [[WKPreferences alloc] init];
     _userContentController = [[WKUserContentController alloc] init];
     _websiteDataStore      = [[WKWebsiteDataStore defaultDataStore] retain];
+    _defaultWebpagePreferences = [[WKWebpagePreferences alloc] init];
     _allowsAirPlayForMediaPlayback = YES;
   }
   return self;
@@ -68,6 +70,8 @@
   c->_userContentController = [_userContentController retain];
   [c->_websiteDataStore release];
   c->_websiteDataStore = [_websiteDataStore retain];
+  [c->_defaultWebpagePreferences release];
+  c->_defaultWebpagePreferences = [_defaultWebpagePreferences copy];
   c->_applicationNameForUserAgent = [_applicationNameForUserAgent copy];
   c->_suppressesIncrementalRendering = _suppressesIncrementalRendering;
   c->_allowsAirPlayForMediaPlayback  = _allowsAirPlayForMediaPlayback;
@@ -84,6 +88,18 @@
   if (pool == _processPool) return;
   [_processPool release];
   _processPool = [pool retain];
+}
+
+- (WKWebpagePreferences *)defaultWebpagePreferences
+{
+  return _defaultWebpagePreferences;
+}
+
+- (void)setDefaultWebpagePreferences:(WKWebpagePreferences *)prefs
+{
+  WKWebpagePreferences *c = (prefs != nil) ? [prefs copy] : [[WKWebpagePreferences alloc] init];
+  [_defaultWebpagePreferences release];
+  _defaultWebpagePreferences = c;
 }
 
 - (void)setPreferences:(WKPreferences *)prefs
@@ -146,6 +162,7 @@
   [_preferences release];
   [_userContentController release];
   [_websiteDataStore release];
+  [_defaultWebpagePreferences release];
   [_applicationNameForUserAgent release];
   [_schemeHandlers release];
   [super dealloc];
