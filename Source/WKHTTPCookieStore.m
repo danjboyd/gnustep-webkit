@@ -133,6 +133,7 @@ static void _gswk_get_all_cookies_done(GObject *src, GAsyncResult *res, gpointer
 
 - (void)getAllCookies:(void (^)(NSArray *))completionHandler
 {
+  GSWebKitEnsureGLibPump();   /* completes on GLib's main context */
   if (_cookies == NULL) {
     if (completionHandler) completionHandler([NSArray array]);
     return;
@@ -159,6 +160,7 @@ static void _gswk_void_done(GObject *src, GAsyncResult *res, gpointer ud)
 - (void)setCookie:(NSHTTPCookie *)cookie
    completionHandler:(void (^)(void))completionHandler
 {
+  GSWebKitEnsureGLibPump();   /* completes on GLib's main context */
   if (_cookies == NULL || cookie == nil) {
     if (completionHandler) completionHandler();
     return;
@@ -173,6 +175,7 @@ static void _gswk_void_done(GObject *src, GAsyncResult *res, gpointer ud)
 - (void)deleteCookie:(NSHTTPCookie *)cookie
     completionHandler:(void (^)(void))completionHandler
 {
+  GSWebKitEnsureGLibPump();   /* completes on GLib's main context */
   if (_cookies == NULL || cookie == nil) {
     if (completionHandler) completionHandler();
     return;

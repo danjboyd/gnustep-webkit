@@ -99,6 +99,13 @@
 @end
 
 extern void _GSWKSchemeCallback(void *req, void *user_data);
+
+/* Start the shared GLib pump (GSWebKitWPE.m) if it isn't running.  Call
+ * before anything that waits on GLib's default main context: a web
+ * view, a WKContentRuleListStore or WKHTTPCookieStore operation.  Safe
+ * from any thread and idempotent. */
+extern void GSWebKitEnsureGLibPump(void);
+extern BOOL GSWebKitGLibPumpIsRunning(void);
 extern void _GSWKSchemeReg_Free(void *p);
 
 @class WKHTTPCookieStore;

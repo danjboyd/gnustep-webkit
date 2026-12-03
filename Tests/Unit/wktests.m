@@ -11,6 +11,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #include <stdio.h>
+#include <unistd.h>
 
 /* Re-declare the small slice of internal API we need to drive the
  * value types from outside the framework's own implementation files. */
@@ -119,6 +120,8 @@
 @interface WKWebsiteDataStore (_Test)
 - (void *)_networkSession;
 @end
+/* The shared GLib pump (GSWebKitWPE.m). */
+extern BOOL GSWebKitGLibPumpIsRunning(void);
 /* WPE's own answer, not ours: is this session in memory only? */
 extern int webkit_network_session_is_ephemeral(void *session);
 @interface WKScriptMessage (_Test)
@@ -661,6 +664,43 @@ static void test_WKWebView_navigationPolicy(void)
   [wv setNavigationDelegate:nil];
 }
 
+/* A store operation completes with no web view in the process: the
+ * first one starts the shared GLib pump.  Before, the pump belonged to
+ * each view, so Mail's compile-before-any-view never completed.  Must
+ * run before anything else in this tool starts the pump. */
+static void test_WKContentRuleListStore_compileWithoutView(void)
+{
+  fprintf(stderr, "[WKContentRuleListStore compiles with no web view]\n");
+  EXPECT(GSWebKitGLibPumpIsRunning() == NO, "pump not running before first use");
+  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+      [NSString stringWithFormat:@"wktests-rules-%d", (int)getpid()]];
+  [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:NULL];
+  WKContentRuleListStore *store =
+      [WKContentRuleListStore storeForURL:[NSURL fileURLWithPath:dir]];
+  __block BOOL done = NO;
+  __block BOOL gotList = NO;
+  [store compileContentRuleListForIdentifier:@"block-remote"
+                      encodedContentRuleList:
+      @"[{\"trigger\":{\"url-filter\":\"^https?://\"},\"action\":{\"type\":\"block\"}}]"
+                           completionHandler:^(WKContentRuleList *list, NSError *error) {
+    (void)error;
+    gotList = (list != nil);
+    done = YES;
+  }];
+  EXPECT(GSWebKitGLibPumpIsRunning(), "first store operation starts the pump");
+  NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
+  while (!done && [deadline timeIntervalSinceNow] > 0) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  }
+  EXPECT(done, "compile completes with no web view (10 s limit)");
+  EXPECT(gotList, "compile returns a rule list");
+  [[NSFileManager defaultManager] removeItemAtPath:dir error:NULL];
+}
+
 static void test_WKContentRuleListStore(void)
 {
   fprintf(stderr, "[WKContentRuleListStore]\n");
@@ -729,6 +769,9 @@ static void test_WKBackForwardList_setCurrentIndex(void)
 int main(int argc, const char *argv[])
 {
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+
+  /* First: it checks that nothing has started the GLib pump yet. */
+  test_WKContentRuleListStore_compileWithoutView();
 
   /* Existing tests */
   test_WKWebViewConfiguration_defaults();

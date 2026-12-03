@@ -130,6 +130,7 @@ static void _gswk_filter_compile_done(GObject *src, GAsyncResult *res, gpointer 
               encodedContentRuleList:(NSString *)json
                   completionHandler:(void (^)(WKContentRuleList *, NSError *))completion
 {
+  GSWebKitEnsureGLibPump();   /* completes on GLib's main context */
   if (_store == NULL || [identifier length] == 0 || [json length] == 0) {
     if (completion) completion(nil, [NSError errorWithDomain:@"WKContentRuleList"
                                                           code:2 userInfo:nil]);
@@ -176,6 +177,7 @@ static void _gswk_filter_load_done(GObject *src, GAsyncResult *res, gpointer ud)
 - (void)lookUpContentRuleListForIdentifier:(NSString *)identifier
                           completionHandler:(void (^)(WKContentRuleList *, NSError *))completion
 {
+  GSWebKitEnsureGLibPump();   /* completes on GLib's main context */
   if (_store == NULL || [identifier length] == 0) {
     if (completion) completion(nil, nil);
     return;
@@ -217,6 +219,7 @@ static void _gswk_filter_remove_done(GObject *src, GAsyncResult *res, gpointer u
 - (void)removeContentRuleListForIdentifier:(NSString *)identifier
                           completionHandler:(void (^)(NSError *))completion
 {
+  GSWebKitEnsureGLibPump();   /* completes on GLib's main context */
   if (_store == NULL || [identifier length] == 0) {
     if (completion) completion(nil);
     return;
