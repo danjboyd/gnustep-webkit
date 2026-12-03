@@ -29,7 +29,7 @@
   return self;
 }
 
-- (WebKitUserContentFilter *)_filter
+- (void *)_filter
 {
   return _filter;
 }

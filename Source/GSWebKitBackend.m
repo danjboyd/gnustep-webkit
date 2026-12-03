@@ -66,6 +66,8 @@ NSString * const GSWebKitMouseTargetIsSelection = @"GSWebKitMouseTargetIsSelecti
                                                    { (void)src; (void)t; (void)b; }
 - (void)registerScriptMessageHandlerName:(NSString *)n { (void)n; }
 - (void)unregisterScriptMessageHandlerName:(NSString *)n { (void)n; }
+- (void)setContentRuleLists:(NSArray *)l            { (void)l; }
+- (void)setDrawsBackground:(BOOL)d                  { (void)d; }
 
 - (NSString *)currentTitle                         { return nil; }
 - (NSURL *)currentURL                              { return nil; }

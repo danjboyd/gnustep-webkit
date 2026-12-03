@@ -41,6 +41,7 @@
 #import <WebKit/WKWebViewConfiguration.h>
 #import <WebKit/WKPreferences.h>
 #import <WebKit/WKError.h>
+#import <WebKit/WKNavigationAction.h>
 
 #include <stdint.h>
 #include <string.h>
@@ -88,6 +89,10 @@ static void     GSWPE_OnDownloadFailed(WebKitDownload *download,
                                         GError *error, gpointer ud);
 static void GSWPE_OnScriptMessageReceived(WebKitUserContentManager *mgr,
                                           JSCValue *value, gpointer ud);
+static gboolean GSWPE_OnDecidePolicy(WebKitWebView *view,
+                                     WebKitPolicyDecision *decision,
+                                     WebKitPolicyDecisionType type,
+                                     gpointer ud);
 static void GSWPE_OnEvaluateJavaScriptFinished(GObject *source,
                                                GAsyncResult *result, gpointer ud);
 
@@ -200,6 +205,7 @@ struct GSWPE_PendingEval {
   gulong                    _signalMouseTarget;
   gulong                    _signalRunFileChooser;
   gulong                    _signalDownloadStarted;
+  gulong                    _signalDecidePolicy;
 
   NSMutableDictionary      *_handlerSignalIds;   /* name -> NSNumber(gulong) */
 
@@ -283,6 +289,8 @@ struct GSWPE_PendingEval {
                                         G_CALLBACK(GSWPE_OnMouseTargetChanged), self);
   _signalRunFileChooser = g_signal_connect(_view, "run-file-chooser",
                                            G_CALLBACK(GSWPE_OnRunFileChooser), self);
+  _signalDecidePolicy = g_signal_connect(_view, "decide-policy",
+                                         G_CALLBACK(GSWPE_OnDecidePolicy), self);
 
   /* In WPE 2.x the download-started signal lives on
    * WebKitNetworkSession, not WebKitWebContext (where it was in older
@@ -336,8 +344,16 @@ struct GSWPE_PendingEval {
 
 - (void)installContentFiltersFrom:(WKWebViewConfiguration *)config
 {
+  [self setContentRuleLists:[[config userContentController] _ruleLists]];
+}
+
+- (void)setContentRuleLists:(NSArray *)ruleLists
+{
   if (_userContent == NULL) return;
-  NSEnumerator *e = [[[config userContentController] _ruleLists] objectEnumerator];
+  /* Replace, not merge: the controller's list is the whole truth, so a
+   * list removed there stops blocking here (e.g. Mail's Load images). */
+  webkit_user_content_manager_remove_all_filters(_userContent);
+  NSEnumerator *e = [ruleLists objectEnumerator];
   WKContentRuleList *rl;
   while ((rl = [e nextObject]) != nil) {
     WebKitUserContentFilter *f = (WebKitUserContentFilter *)[rl _filter];
@@ -345,6 +361,15 @@ struct GSWPE_PendingEval {
       webkit_user_content_manager_add_filter(_userContent, f);
     }
   }
+}
+
+- (void)setDrawsBackground:(BOOL)drawsBackground
+{
+  if (_view == NULL) return;
+  /* Alpha 0 leaves pixels the page does not paint transparent in the
+   * exported ARGB buffer; WKWebView then composites over its superview. */
+  WebKitColor c = { 1.0, 1.0, 1.0, drawsBackground ? 1.0 : 0.0 };
+  webkit_web_view_set_background_color(_view, &c);
 }
 
 - (void)installInitialSettingsFrom:(WKWebViewConfiguration *)config
@@ -403,6 +428,7 @@ struct GSWPE_PendingEval {
     if (_signalScriptDialog)    g_signal_handler_disconnect(_view, _signalScriptDialog);
     if (_signalMouseTarget)     g_signal_handler_disconnect(_view, _signalMouseTarget);
     if (_signalRunFileChooser)  g_signal_handler_disconnect(_view, _signalRunFileChooser);
+    if (_signalDecidePolicy)    g_signal_handler_disconnect(_view, _signalDecidePolicy);
     if (_signalDownloadStarted) {
       if (_netSession != NULL) {
         g_signal_handler_disconnect(_netSession, _signalDownloadStarted);
@@ -411,6 +437,7 @@ struct GSWPE_PendingEval {
     }
   }
   _signalLoadChanged = _signalLoadFailed = 0;
+  _signalDecidePolicy = 0;
   _signalNotifyTitle = _signalNotifyURI = 0;
   _signalNotifyProgress = _signalNotifyIsLoading = _signalScriptDialog = 0;
   _signalMouseTarget = _signalRunFileChooser = 0;
@@ -1163,6 +1190,75 @@ GSWPE_OnLoadChanged(WebKitWebView *view, WebKitLoadEvent ev, gpointer ud)
       break;
   }
   [pool release];
+}
+
+/* WebKit's navigation type to WKNavigationType: the same order, except
+ * that OTHER is -1 in WebKit's public API. */
+static NSInteger
+GSWPE_NavigationType(WebKitNavigationType t)
+{
+  switch (t) {
+    case WEBKIT_NAVIGATION_TYPE_LINK_CLICKED:     return WKNavigationTypeLinkActivated;
+    case WEBKIT_NAVIGATION_TYPE_FORM_SUBMITTED:   return WKNavigationTypeFormSubmitted;
+    case WEBKIT_NAVIGATION_TYPE_BACK_FORWARD:     return WKNavigationTypeBackForward;
+    case WEBKIT_NAVIGATION_TYPE_RELOAD:           return WKNavigationTypeReload;
+    case WEBKIT_NAVIGATION_TYPE_FORM_RESUBMITTED: return WKNavigationTypeFormResubmitted;
+    default:                                      return WKNavigationTypeOther;
+  }
+}
+
+/* decide-policy: navigation and new-window actions go to the host's
+ * policy (WKNavigationDelegate -decidePolicyForNavigationAction:);
+ * responses keep WebKit's default.  The decision is held (ref'd) until
+ * the host decides, which may be later. */
+static gboolean
+GSWPE_OnDecidePolicy(WebKitWebView *view, WebKitPolicyDecision *decision,
+                     WebKitPolicyDecisionType type, gpointer ud)
+{
+  (void)view;
+  if (type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION
+      && type != WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
+    return FALSE;
+  }
+  GSWebKitWPE *self = (GSWebKitWPE *)ud;
+  id <GSWebKitBackendHost> host = [self host];
+  if (host == nil
+      || ![host respondsToSelector:@selector(backendWantsNavigationPolicy:)]
+      || ![host backendWantsNavigationPolicy:self]) {
+    return FALSE;
+  }
+
+  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+  WebKitNavigationAction *action =
+      webkit_navigation_policy_decision_get_navigation_action(
+          WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+  WebKitURIRequest *req = (action != NULL)
+      ? webkit_navigation_action_get_request(action) : NULL;
+  const gchar *curi = (req != NULL) ? webkit_uri_request_get_uri(req) : NULL;
+  NSString *uri = (curi != NULL) ? [NSString stringWithUTF8String:curi] : nil;
+  NSURL *url = ([uri length] > 0) ? [NSURL URLWithString:uri] : nil;
+  NSInteger navType = (action != NULL)
+      ? GSWPE_NavigationType(webkit_navigation_action_get_navigation_type(action))
+      : WKNavigationTypeOther;
+
+  g_object_ref(decision);
+  __block BOOL decided = NO;
+  [host backend:self
+      decidePolicyForNavigationToURL:url
+                      navigationType:navType
+                         isNewWindow:(type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION)
+                            decision:^(BOOL allow) {
+    if (decided) return;   /* the first answer wins */
+    decided = YES;
+    if (allow) {
+      webkit_policy_decision_use(decision);
+    } else {
+      webkit_policy_decision_ignore(decision);
+    }
+    g_object_unref(decision);
+  }];
+  [pool release];
+  return TRUE;
 }
 
 static gboolean

@@ -109,6 +109,13 @@ extern void _GSWKSchemeReg_Free(void *p);
 @interface WKUserContentController ()
 - (NSArray *)_handlers;
 - (NSArray *)_ruleLists;
+- (void)_addWebView:(WKWebView *)webView;
+- (void)_removeWebView:(WKWebView *)webView;
+@end
+
+#import <WebKit/WKWebView.h>
+@interface WKWebView (GSWebKitInternal)
+- (void)_userContentRuleListsDidChange:(WKUserContentController *)controller;
 @end
 
 @class WKContentRuleList;

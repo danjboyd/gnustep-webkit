@@ -524,6 +524,46 @@ test_back_forward() {
 }
 
 # =====================================================================
+test_navigation_policy() {
+  echo "[test_navigation_policy]"
+  setup_demo navpolicy || return
+  # Links clicked from the page reach the navigation delegate as
+  # LinkActivated (0), with their URL.  The demo cancels
+  # myapp://host/cancel-me 100 ms after it is asked, so the page must
+  # stay put; any other URL is allowed and loads.
+  local P=$(encode "<!doctype html><title>start</title><body>
+<a id=c href='myapp://host/cancel-me'>c</a> <a id=a href='myapp://host/allowed'>a</a></body>")
+  send_cmd "GOTO data:text/html,$P"
+  if ! wait_for "WKDEMO_LOADED: data:" 10; then
+    echo "  start page never loaded (log tail follows):"
+    grep -vE 'Failed to determine offsets|_NET_WORKAREA' "$TEST_LOG" | tail -n 15 | sed 's/^/    /'
+    teardown_demo; FAIL=$((FAIL+1)); return
+  fi
+  # The load the host asked for is asked about too, as type Other (-1).
+  assert_match "host-started load asks as Other" \
+    "$(grep -m1 '^WKDEMO_POLICY:' "$TEST_LOG")" '^WKDEMO_POLICY: -1 data:text/html'
+  sleep 0.3
+
+  eval_js "document.getElementById('c').click(); 1" >/dev/null
+  wait_for "WKDEMO_POLICY: 0 myapp://host/cancel-me newwindow=0" 5
+  assert_match "link click asks as LinkActivated with its URL" \
+    "$(grep -m1 -F ' myapp://host/cancel-me ' "$TEST_LOG")" '^WKDEMO_POLICY: 0 myapp://host/cancel-me newwindow=0$'
+  sleep 1
+  assert_match "cancelled link does not navigate" \
+    "$(eval_js "document.title")" '^string start'
+  assert_eq "cancelled link never loads" \
+    "$(grep -c '^WKDEMO_LOADED: myapp://host/cancel-me' "$TEST_LOG")" "0"
+
+  eval_js "document.getElementById('a').click(); 1" >/dev/null
+  if wait_for "WKDEMO_LOADED: myapp://host/allowed" 10; then
+    echo "  PASS: allowed link loads"; PASS=$((PASS+1))
+  else
+    echo "  FAIL: allowed link never loaded"; FAIL=$((FAIL+1))
+  fi
+  teardown_demo
+}
+
+# =====================================================================
 test_cookies_via_dom() {
   echo "[test_cookies_via_dom]"
   setup_demo cookies || return
@@ -864,7 +904,7 @@ test_javascript_types() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward \
+              custom_scheme back_forward navigation_policy \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \

@@ -126,6 +126,10 @@ static int GSWK_TraceEvents(void)
   /* Latest hit-test info from the engine.  Used by the context menu
    * to vary items (Copy Link / Open Image / etc.). */
   NSDictionary *_mouseTargetInfo;
+
+  /* NO: the engine paints no background and the view is not opaque
+   * (KVC drawsBackground, as on macOS). */
+  BOOL _drawsBackground;
 }
 
 @synthesize configuration         = _configuration;
@@ -165,8 +169,11 @@ static int GSWK_TraceEvents(void)
   }
   [_backend setHost:self];
   [_backend setSize:frame.size scale:1.0];
+  _drawsBackground = YES;
 
   [self _wireScriptMessageHandlersFromController:[_configuration userContentController]];
+  /* Rule lists added or removed later reach the engine too. */
+  [[_configuration userContentController] _addWebView:self];
 
   return self;
 }
@@ -185,6 +192,7 @@ static int GSWK_TraceEvents(void)
 
 - (void)dealloc
 {
+  [[_configuration userContentController] _removeWebView:self];
   if (_backend != nil) {
     [_backend setHost:nil];
     [_backend shutdown];
@@ -236,7 +244,25 @@ static int GSWK_TraceEvents(void)
 
 - (BOOL)isOpaque
 {
-  return YES;
+  return _drawsBackground;
+}
+
+- (BOOL)drawsBackground
+{
+  return _drawsBackground;
+}
+
+- (void)setDrawsBackground:(BOOL)drawsBackground
+{
+  if (_drawsBackground == drawsBackground) return;
+  _drawsBackground = drawsBackground;
+  [_backend setDrawsBackground:drawsBackground];
+  [self setNeedsDisplay:YES];
+}
+
+- (void)_userContentRuleListsDidChange:(WKUserContentController *)controller
+{
+  [_backend setContentRuleLists:[controller _ruleLists]];
 }
 
 - (BOOL)acceptsFirstResponder
@@ -327,8 +353,10 @@ static int GSWK_TraceEvents(void)
   NSBitmapImageRep *rep = [_backend takeCurrentFrame];
 
   if (rep == nil) {
-    [[NSColor whiteColor] set];
-    NSRectFill(bounds);
+    if (_drawsBackground) {
+      [[NSColor whiteColor] set];
+      NSRectFill(bounds);
+    }
     return;
   }
 
@@ -340,15 +368,18 @@ static int GSWK_TraceEvents(void)
    * while the view is growing faster than the engine can repaint) is
    * filled white so the gap is invisible. */
   NSSize bs = NSMakeSize((CGFloat)[rep pixelsWide], (CGFloat)[rep pixelsHigh]);
-  if (bs.width  < bounds.size.width  - 0.5 ||
-      bs.height < bounds.size.height - 0.5) {
+  if (_drawsBackground
+      && (bs.width  < bounds.size.width  - 0.5 ||
+          bs.height < bounds.size.height - 0.5)) {
     [[NSColor whiteColor] set];
     NSRectFill(bounds);
   }
   NSRect dst = NSMakeRect(0.0, 0.0, bs.width, bs.height);
+  /* Without a background the frame has transparent pixels: blend them
+   * over what the superview drew instead of copying them in. */
   [rep drawInRect:dst
          fromRect:NSZeroRect
-        operation:NSCompositeCopy
+        operation:(_drawsBackground ? NSCompositeCopy : NSCompositeSourceOver)
          fraction:1.0
    respectFlipped:YES
             hints:nil];
@@ -1144,6 +1175,59 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
 {
   (void)backend;
   [self setNeedsDisplay:YES];
+}
+
+- (BOOL)backendWantsNavigationPolicy:(GSWebKitBackend *)backend
+{
+  (void)backend;
+  return [_navigationDelegate respondsToSelector:
+             @selector(webView:decidePolicyForNavigationAction:decisionHandler:)];
+}
+
+- (void)backend:(GSWebKitBackend *)backend
+    decidePolicyForNavigationToURL:(NSURL *)url
+                    navigationType:(NSInteger)type
+                       isNewWindow:(BOOL)isNewWindow
+                          decision:(void (^)(BOOL allow))decide
+{
+  (void)backend;
+  if (![self backendWantsNavigationPolicy:backend]) {
+    decide(YES);
+    return;
+  }
+  NSURLRequest *request = [NSURLRequest requestWithURL:url];
+  WKSecurityOrigin *origin =
+      [[[WKSecurityOrigin alloc] _initWithProtocol:[_currentURL scheme] ?: @""
+                                              host:[_currentURL host] ?: @""
+                                              port:[[_currentURL port] integerValue]]
+          autorelease];
+  NSURLRequest *current = (_currentURL != nil)
+      ? [NSURLRequest requestWithURL:_currentURL] : nil;
+  WKFrameInfo *source =
+      [[[WKFrameInfo alloc] _initWithMainFrame:YES
+                                       request:current
+                                securityOrigin:origin
+                                       webView:self] autorelease];
+  /* A request for a new window has no target frame, as on Apple.
+   * Otherwise the target is reported as the main frame: WPE's
+   * decide-policy does not say which frame is navigating. */
+  WKFrameInfo *target = isNewWindow ? nil
+      : [[[WKFrameInfo alloc] _initWithMainFrame:YES
+                                         request:request
+                                  securityOrigin:origin
+                                         webView:self] autorelease];
+  WKNavigationAction *action =
+      [[[WKNavigationAction alloc] _initWithRequest:request
+                                     navigationType:(WKNavigationType)type
+                                        sourceFrame:source
+                                        targetFrame:target] autorelease];
+  /* Allow goes ahead; Cancel and Download (not supported for actions
+   * yet) stop the navigation. */
+  [_navigationDelegate webView:self
+      decidePolicyForNavigationAction:action
+                      decisionHandler:^(WKNavigationActionPolicy policy) {
+    decide(policy == WKNavigationActionPolicyAllow);
+  }];
 }
 
 - (void)backendDidStartProvisionalNavigation:(GSWebKitBackend *)backend
