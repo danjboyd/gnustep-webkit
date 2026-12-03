@@ -20,6 +20,7 @@ static NSLock *gDefaultStoreLock;
 {
   BOOL _persistent;
   WKHTTPCookieStore *_httpCookieStore;
+  WebKitNetworkSession *_ephemeralSession;   /* owned; non-persistent stores only */
 }
 
 @synthesize persistent = _persistent;
@@ -74,11 +75,12 @@ static NSLock *gDefaultStoreLock;
 - (WKHTTPCookieStore *)httpCookieStore
 {
   if (_httpCookieStore == nil) {
-    /* Lazy-initialise against the default WebKitNetworkSession's
-     * cookie manager.  Using the default session means cookies set or
-     * read here are shared with any WKWebView using the default
-     * configuration — same behaviour as Apple's defaultDataStore. */
-    WebKitNetworkSession *session = webkit_network_session_get_default();
+    /* Lazy-initialise against this store's WebKitNetworkSession's
+     * cookie manager.  For the default store that's the default
+     * session, shared with any WKWebView using the default
+     * configuration — same behaviour as Apple's defaultDataStore.  A
+     * non-persistent store has its own ephemeral session. */
+    WebKitNetworkSession *session = (WebKitNetworkSession *)[self _networkSession];
     WebKitCookieManager *cm = NULL;
     if (session != NULL) {
       cm = webkit_network_session_get_cookie_manager(session);
@@ -88,9 +90,26 @@ static NSLock *gDefaultStoreLock;
   return _httpCookieStore;
 }
 
+- (void *)_networkSession
+{
+  if (_persistent) {
+    return webkit_network_session_get_default();
+  }
+  if (_ephemeralSession == NULL) {
+    /* Everything (cookies, caches, local storage) stays in memory and
+     * goes when the last view using it and this store are released. */
+    _ephemeralSession = webkit_network_session_new_ephemeral();
+  }
+  return _ephemeralSession;
+}
+
 - (void)dealloc
 {
   [_httpCookieStore release];
+  if (_ephemeralSession != NULL) {
+    g_object_unref(_ephemeralSession);
+    _ephemeralSession = NULL;
+  }
   [super dealloc];
 }
 
