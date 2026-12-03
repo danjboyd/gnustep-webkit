@@ -564,6 +564,29 @@ test_navigation_policy() {
 }
 
 # =====================================================================
+test_content_javascript_off() {
+  echo "[test_content_javascript_off]"
+  # allowsContentJavaScript = NO: the page's <script> and onload never
+  # run, but the app's own evaluateJavaScript and user scripts do, so a
+  # host (Mail) can read the content height of an inert page.
+  WKDEMO_CONTENT_JS=0 setup_demo contentjs || return
+  local P=$(encode "<!doctype html><title>inert</title><script>document.title='script-ran'</script>
+<body onload=\"document.title='onload-ran'\"><div style='height:1500px'>tall</div></body>")
+  send_cmd "GOTO data:text/html,$P"
+  wait_for "WKDEMO_LOADED: data:" 10 || { echo "  page never loaded"; teardown_demo; FAIL=$((FAIL+1)); return; }
+  sleep 0.5
+  assert_match "page scripts and handlers did not run" \
+    "$(eval_js "document.title")" '^string inert'
+  assert_match "app's evaluateJavaScript still runs" \
+    "$(eval_js "6*7")" '^number 42'
+  assert_match "content height is readable" \
+    "$(eval_js "document.documentElement.scrollHeight >= 1500")" '^(boolean .*true|number 1)$'
+  assert_match "user scripts still run" \
+    "$(eval_js "typeof window.WebKitDemoSay")" '^string function'
+  teardown_demo
+}
+
+# =====================================================================
 test_cookies_via_dom() {
   echo "[test_cookies_via_dom]"
   setup_demo cookies || return
@@ -904,7 +927,7 @@ test_javascript_types() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy \
+              custom_scheme back_forward navigation_policy content_javascript_off \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \

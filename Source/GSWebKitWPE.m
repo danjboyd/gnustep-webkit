@@ -40,6 +40,7 @@
 #import "GSWebKitInternal.h"
 #import <WebKit/WKWebViewConfiguration.h>
 #import <WebKit/WKPreferences.h>
+#import <WebKit/WKWebpagePreferences.h>
 #import <WebKit/WKError.h>
 #import <WebKit/WKNavigationAction.h>
 
@@ -353,6 +354,13 @@ struct GSWPE_PendingEval {
   if (_settings == NULL) {
     return;
   }
+  /* The page's own scripts (markup: <script>, on* attributes,
+   * javascript: URLs) are off when defaultWebpagePreferences says so;
+   * JavaScript the app runs (evaluateJavaScript:, user scripts) is not
+   * affected.  WKPreferences.javaScriptEnabled below turns off both. */
+  WKWebpagePreferences *pagePrefs = [config defaultWebpagePreferences];
+  webkit_settings_set_enable_javascript_markup(_settings,
+      (pagePrefs == nil || [pagePrefs allowsContentJavaScript]) ? TRUE : FALSE);
   WKPreferences *prefs = [config preferences];
   if (prefs != nil) {
     webkit_settings_set_enable_javascript(_settings,
