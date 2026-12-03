@@ -10,8 +10,10 @@
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# shellcheck disable=SC1091
-. /usr/GNUstep/System/Library/Makefiles/GNUstep.sh
+# GNUSTEP_SH overrides the GNUstep environment script, for a toolchain
+# installed somewhere other than /usr/GNUstep (e.g. a gnustep-cli root).
+# shellcheck disable=SC1090,SC1091
+. "${GNUSTEP_SH:-/usr/GNUstep/System/Library/Makefiles/GNUstep.sh}"
 set -u
 
 XDISP=":99"
