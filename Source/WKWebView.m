@@ -1083,25 +1083,112 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
   [_backend evaluateJavaScript:javaScriptString completion:completionHandler];
 }
 
+/* Crop src (32-bit RGBA, rows top-down) to the pixel rect
+ * (cx, cy, cw, ch) and box-filter it to outW x outH pixels. */
+static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
+                                       NSInteger cx, NSInteger cy,
+                                       NSInteger cw, NSInteger ch,
+                                       NSInteger outW, NSInteger outH)
+{
+  NSBitmapImageRep *dst = [[[NSBitmapImageRep alloc]
+      initWithBitmapDataPlanes:NULL
+                    pixelsWide:outW
+                    pixelsHigh:outH
+                 bitsPerSample:8
+               samplesPerPixel:4
+                      hasAlpha:YES
+                      isPlanar:NO
+                colorSpaceName:NSDeviceRGBColorSpace
+                  bitmapFormat:0
+                   bytesPerRow:outW * 4
+                  bitsPerPixel:32] autorelease];
+  const uint8_t *sp = [src bitmapData];
+  NSInteger sstride = [src bytesPerRow];
+  uint8_t *dp = [dst bitmapData];
+  NSInteger dstride = [dst bytesPerRow];
+  double fx = (double)cw / (double)outW;
+  double fy = (double)ch / (double)outH;
+  NSInteger x, y;
+  for (y = 0; y < outH; y++) {
+    NSInteger y0 = cy + (NSInteger)(y * fy);
+    NSInteger y1 = cy + (NSInteger)((y + 1) * fy);
+    if (y1 <= y0) y1 = y0 + 1;
+    for (x = 0; x < outW; x++) {
+      NSInteger x0 = cx + (NSInteger)(x * fx);
+      NSInteger x1 = cx + (NSInteger)((x + 1) * fx);
+      if (x1 <= x0) x1 = x0 + 1;
+      unsigned long sum[4] = {0, 0, 0, 0};
+      NSInteger n = 0, yy, xx;
+      for (yy = y0; yy < y1; yy++) {
+        const uint8_t *row = sp + yy * sstride;
+        for (xx = x0; xx < x1; xx++) {
+          const uint8_t *p = row + xx * 4;
+          sum[0] += p[0]; sum[1] += p[1]; sum[2] += p[2]; sum[3] += p[3];
+          n++;
+        }
+      }
+      uint8_t *q = dp + y * dstride + x * 4;
+      q[0] = (uint8_t)(sum[0] / n); q[1] = (uint8_t)(sum[1] / n);
+      q[2] = (uint8_t)(sum[2] / n); q[3] = (uint8_t)(sum[3] / n);
+    }
+  }
+  return dst;
+}
+
 - (void)takeSnapshotWithConfiguration:(WKSnapshotConfiguration *)config
                      completionHandler:(void (^)(NSImage *, NSError *))completionHandler
 {
-  (void)config;
-  /* Use the latest frame the engine has delivered.  This is roughly
-   * equivalent to Apple's takeSnapshot with snapshotConfiguration=nil,
-   * which captures the visible viewport.  WPE has no API to capture a
-   * specific page region, so the config's rect / snapshotWidth are
-   * ignored; document this in the framework reference. */
+  /* The latest frame the engine delivered: the visible viewport.
+   * config.rect (view coordinates, top-left origin; empty = the whole
+   * view) crops it, and config.snapshotWidth (points; 0 = the rect's
+   * width) scales the result, keeping its aspect ratio.
+   * afterScreenUpdates is not honoured: the frame is the last one
+   * painted. */
   NSBitmapImageRep *rep = [_backend takeCurrentFrame];
-  if (rep == nil) {
+  NSString *problem = nil;
+  if (rep == nil) problem = @"No frame available yet";
+  else if ([rep bitsPerPixel] != 32 || [rep isPlanar]) problem = @"Unexpected frame format";
+
+  NSRect bounds = [self bounds];
+  NSRect r = (config != nil) ? [config rect] : NSZeroRect;
+  if (problem == nil) {
+    if (NSIsEmptyRect(r)) r = bounds;
+    r = NSIntersectionRect(r, bounds);
+    if (NSIsEmptyRect(r) || NSIsEmptyRect(bounds)) problem = @"The snapshot rect is outside the view";
+  }
+  if (problem != nil) {
     if (completionHandler) completionHandler(nil,
         [NSError errorWithDomain:WKErrorDomain code:WKErrorUnknown
-                        userInfo:[NSDictionary dictionaryWithObject:@"No frame available yet"
+                        userInfo:[NSDictionary dictionaryWithObject:problem
                                                              forKey:NSLocalizedDescriptionKey]]);
     return;
   }
-  NSImage *img = [[[NSImage alloc] init] autorelease];
-  [img addRepresentation:rep];
+
+  /* Points to frame pixels (the frame can lag a resize by one paint). */
+  double sx = (double)[rep pixelsWide] / bounds.size.width;
+  double sy = (double)[rep pixelsHigh] / bounds.size.height;
+  NSInteger cx = (NSInteger)floor((r.origin.x - bounds.origin.x) * sx);
+  NSInteger cy = (NSInteger)floor((r.origin.y - bounds.origin.y) * sy);
+  NSInteger cw = (NSInteger)ceil(r.size.width * sx);
+  NSInteger ch = (NSInteger)ceil(r.size.height * sy);
+  if (cx + cw > [rep pixelsWide]) cw = [rep pixelsWide] - cx;
+  if (cy + ch > [rep pixelsHigh]) ch = [rep pixelsHigh] - cy;
+
+  CGFloat width = (config != nil && [config snapshotWidth] > 0) ? [config snapshotWidth] : r.size.width;
+  NSSize outSize = NSMakeSize(width, r.size.height * width / r.size.width);
+  NSInteger outW = (NSInteger)lround(outSize.width * sx);
+  NSInteger outH = (NSInteger)lround(outSize.height * sy);
+  if (outW < 1) outW = 1;
+  if (outH < 1) outH = 1;
+
+  NSBitmapImageRep *out = rep;
+  if (cx != 0 || cy != 0 || cw != [rep pixelsWide] || ch != [rep pixelsHigh]
+      || outW != cw || outH != ch) {
+    out = GSWKCropScale(rep, cx, cy, cw, ch, outW, outH);
+  }
+  [out setSize:outSize];
+  NSImage *img = [[[NSImage alloc] initWithSize:outSize] autorelease];
+  [img addRepresentation:out];
   if (completionHandler) completionHandler(img, nil);
 }
 

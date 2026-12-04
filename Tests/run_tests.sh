@@ -664,6 +664,40 @@ test_find_in_page() {
 }
 
 # =====================================================================
+snapshot_cmd() {
+  local before=$(grep -c "^WKDEMO_SNAPSHOT_RESULT:" "$TEST_LOG")
+  send_cmd "SNAPSHOT $*"
+  local i=0
+  while [ "$(grep -c "^WKDEMO_SNAPSHOT_RESULT:" "$TEST_LOG")" -le "$before" ] && [ $i -lt 50 ]; do
+    sleep 0.1; i=$((i+1))
+  done
+  grep "^WKDEMO_SNAPSHOT_RESULT:" "$TEST_LOG" | tail -n +$((before+1)) | head -1 | sed 's/^WKDEMO_SNAPSHOT_RESULT: //'
+}
+
+test_snapshot_config() {
+  echo "[test_snapshot_config]"
+  # A 200x100 red block at the top-left of a green page.
+  setup_demo snapcfg || return
+  local P=$(encode "<!doctype html><body style='margin:0;background:#00ff00'><div style='position:absolute;left:0;top:0;width:200px;height:100px;background:#ff0000'></div></body>")
+  send_cmd "GOTO data:text/html,$P"
+  wait_for "WKDEMO_LOADED: data:" 10 || { echo "  page never loaded"; teardown_demo; FAIL=$((FAIL+1)); return; }
+  sleep 1.5
+  assert_match "whole view: red top-left, green bottom-right" \
+    "$(snapshot_cmd)" 'tl=ff0000 .* br=00ff00$'
+  assert_match "rect inside the block is all red, at its size" \
+    "$(snapshot_cmd 10 10 100 50)" '^image:100x50 tl=ff0000 c=ff0000 br=ff0000$'
+  assert_match "rect outside the block is all green" \
+    "$(snapshot_cmd 300 200 80 40)" '^image:80x40 tl=00ff00 c=00ff00 br=00ff00$'
+  assert_match "rect across the block's right edge" \
+    "$(snapshot_cmd 150 20 100 40)" '^image:100x40 tl=ff0000 .* br=00ff00$'
+  assert_match "snapshotWidth scales, keeping the aspect ratio" \
+    "$(snapshot_cmd 0 0 200 100 50)" '^image:50x25 tl=ff0000 c=ff0000 br=ff0000$'
+  assert_match "rect outside the view is an error" \
+    "$(snapshot_cmd 5000 5000 10 10)" '^error:'
+  teardown_demo
+}
+
+# =====================================================================
 test_cookies_via_dom() {
   echo "[test_cookies_via_dom]"
   setup_demo cookies || return
@@ -815,7 +849,7 @@ test_snapshot() {
   done
   local result=$(grep '^WKDEMO_SNAPSHOT_RESULT:' "$TEST_LOG" | tail -n 1 | sed 's/^WKDEMO_SNAPSHOT_RESULT: //')
   echo "  snapshot: $result"
-  assert_match "takeSnapshot returns NSImage with size" "$result" "^image:[1-9][0-9]+x[1-9][0-9]+$"
+  assert_match "takeSnapshot returns NSImage with size" "$result" "^image:[1-9][0-9]+x[1-9][0-9]+ "
   teardown_demo
 }
 
@@ -1004,7 +1038,7 @@ test_javascript_types() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \
