@@ -72,6 +72,7 @@
    *                                 frame size, URL, title, loading flag,
    *                                 selection length)
    *   RESIZE <width> <height>    -> resize the window
+   *   CLOSE                      -> close the window (the last one quits)
    *   QUIT
    */
   if (getenv("WKDEMO_TEST_MODE") != NULL) {
@@ -199,6 +200,8 @@
       fprintf(stderr, "WKDEMO_SNAPSHOT_RESULT: %s\n", [out UTF8String]);
       fflush(stderr);
     }];
+  } else if ([cmd isEqualToString:@"CLOSE"]) {
+    [[self window] performClose:nil];
   } else if ([cmd isEqualToString:@"QUIT"]) {
     [NSApp terminate:nil];
   } else {
@@ -240,31 +243,31 @@
   CGFloat tx = 8.0;
   CGFloat ty = cb.size.height - 36.0;
 
-  _backButton = [self _makeButtonAt:NSMakePoint(tx, ty)
+  _backButton = [[self _makeButtonAt:NSMakePoint(tx, ty)
                               width:60
                               title:@"<"
-                             action:@selector(goBack:)];
+                             action:@selector(goBack:)] retain];
   [content addSubview:_backButton];
   tx += 64;
 
-  _forwardButton = [self _makeButtonAt:NSMakePoint(tx, ty)
+  _forwardButton = [[self _makeButtonAt:NSMakePoint(tx, ty)
                                  width:60
                                  title:@">"
-                                action:@selector(goForward:)];
+                                action:@selector(goForward:)] retain];
   [content addSubview:_forwardButton];
   tx += 64;
 
-  _reloadButton = [self _makeButtonAt:NSMakePoint(tx, ty)
+  _reloadButton = [[self _makeButtonAt:NSMakePoint(tx, ty)
                                 width:80
                                 title:@"Reload"
-                               action:@selector(reload:)];
+                               action:@selector(reload:)] retain];
   [content addSubview:_reloadButton];
   tx += 84;
 
-  _stopButton = [self _makeButtonAt:NSMakePoint(tx, ty)
+  _stopButton = [[self _makeButtonAt:NSMakePoint(tx, ty)
                               width:60
                               title:@"Stop"
-                             action:@selector(stopLoading:)];
+                             action:@selector(stopLoading:)] retain];
   [content addSubview:_stopButton];
   tx += 64;
 
@@ -296,10 +299,10 @@
   [_jsField setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
   [content addSubview:_jsField];
 
-  _evalButton = [self _makeButtonAt:NSMakePoint(cb.size.width - 80 - 8, ty)
+  _evalButton = [[self _makeButtonAt:NSMakePoint(cb.size.width - 80 - 8, ty)
                               width:80
                               title:@"Evaluate"
-                             action:@selector(evaluateJS:)];
+                             action:@selector(evaluateJS:)] retain];
   [_evalButton setAutoresizingMask:NSViewMinXMargin | NSViewMinYMargin];
   [content addSubview:_evalButton];
 
@@ -417,7 +420,8 @@
 - (void)goToAddress:(id)sender
 {
   (void)sender;
-  NSString *raw = [_addressField stringValue];
+  /* Retained: setStringValue: below frees the field's old string. */
+  NSString *raw = [[[_addressField stringValue] retain] autorelease];
   if ([raw length] == 0) {
     return;
   }
