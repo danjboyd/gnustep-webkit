@@ -152,6 +152,44 @@ struct GSWPE_PendingEval {
  * GSWebKitWPE
  * -------------------------------------------------------------------- */
 
+@interface _GSWPEFindRequest : NSObject
+{
+@public
+  NSString *text;
+  guint32   opts;
+  void    (^block)(BOOL);
+}
+@end
+
+@implementation _GSWPEFindRequest
+- (void)dealloc
+{
+  [text release];
+  if (block) Block_release(block);
+  [super dealloc];
+}
+@end
+
+@interface GSWebKitWPE (GSWPEFind)
+- (void)_findFinished:(BOOL)found;
+@end
+
+static void GSWPE_OnFindFound(WebKitFindController *fc, guint count, gpointer ud)
+{
+  (void)fc; (void)count;
+  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+  [(GSWebKitWPE *)ud _findFinished:YES];
+  [pool release];
+}
+
+static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
+{
+  (void)fc;
+  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+  [(GSWebKitWPE *)ud _findFinished:NO];
+  [pool release];
+}
+
 @interface GSWebKitWPE ()
 - (void)deliverFrameFromShmBuffer:(struct wpe_fdo_shm_exported_buffer *)buf;
 - (void)handleScriptDialog:(WebKitScriptDialog *)dialog;
@@ -197,6 +235,14 @@ struct GSWPE_PendingEval {
   gulong                    _signalDecidePolicy;
 
   NSMutableDictionary      *_handlerSignalIds;   /* name -> NSNumber(gulong) */
+
+  /* Find in page: one search runs at a time.  WebKit's find
+   * controller answers with untagged signals, so overlapping searches
+   * would hand one search's answer to another's caller. */
+  NSMutableArray           *_findQueue;          /* _GSWPEFindRequest, waiting */
+  id                        _findActive;         /* _GSWPEFindRequest, running */
+  gulong                    _findSidFound;
+  gulong                    _findSidFailed;
 
   /* Cached state we want to expose synchronously. */
   NSString                 *_customUserAgent;
@@ -385,6 +431,7 @@ struct GSWPE_PendingEval {
   [self shutdown];
   [_frameLock release];
   [_handlerSignalIds release];
+  [_findQueue release];
   [_currentFrame release];
   [_customUserAgent release];
   [super dealloc];
@@ -392,6 +439,16 @@ struct GSWPE_PendingEval {
 
 - (void)shutdown
 {
+  if (_view != NULL && _findSidFound != 0) {
+    WebKitFindController *fc = webkit_web_view_get_find_controller(_view);
+    if (fc != NULL) {
+      g_signal_handler_disconnect(fc, _findSidFound);
+      g_signal_handler_disconnect(fc, _findSidFailed);
+    }
+  }
+  _findSidFound = _findSidFailed = 0;
+  [self _failAllFinds];
+
   if (_view != NULL) {
     if (_signalLoadChanged)     g_signal_handler_disconnect(_view, _signalLoadChanged);
     if (_signalLoadFailed)      g_signal_handler_disconnect(_view, _signalLoadFailed);
@@ -537,39 +594,6 @@ struct GSWPE_PendingEval {
 /* ------------------------------------------------------------------ */
 #pragma mark Find in page
 
-typedef void (^GSWPE_FindCompletion)(BOOL matchFound);
-
-struct GSWPE_PendingFind {
-  GSWPE_FindCompletion block;
-  gulong sid_found;
-  gulong sid_failed;
-};
-
-static void GSWPE_OnFindFound(WebKitFindController *fc, guint count, gpointer ud)
-{
-  (void)fc; (void)count;
-  struct GSWPE_PendingFind *p = ud;
-  if (p && p->block) p->block(YES);
-  if (p) {
-    if (p->sid_found)  g_signal_handler_disconnect(fc, p->sid_found);
-    if (p->sid_failed) g_signal_handler_disconnect(fc, p->sid_failed);
-    if (p->block) Block_release(p->block);
-    g_free(p);
-  }
-}
-
-static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
-{
-  struct GSWPE_PendingFind *p = ud;
-  if (p && p->block) p->block(NO);
-  if (p) {
-    if (p->sid_found)  g_signal_handler_disconnect(fc, p->sid_found);
-    if (p->sid_failed) g_signal_handler_disconnect(fc, p->sid_failed);
-    if (p->block) Block_release(p->block);
-    g_free(p);
-  }
-}
-
 - (void)findString:(NSString *)text
         backwards:(BOOL)backwards
     caseSensitive:(BOOL)caseSensitive
@@ -580,24 +604,67 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
     if (completion) completion(NO);
     return;
   }
-  WebKitFindController *fc = webkit_web_view_get_find_controller(_view);
-  if (fc == NULL) {
-    if (completion) completion(NO);
-    return;
-  }
   guint32 opts = WEBKIT_FIND_OPTIONS_NONE;
   if (!caseSensitive) opts |= WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE;
   if (backwards)      opts |= WEBKIT_FIND_OPTIONS_BACKWARDS;
   if (wraps)          opts |= WEBKIT_FIND_OPTIONS_WRAP_AROUND;
 
-  struct GSWPE_PendingFind *pending = g_new0(struct GSWPE_PendingFind, 1);
-  pending->block = completion ? Block_copy(completion) : NULL;
-  pending->sid_found = g_signal_connect(fc, "found-text",
-                                        G_CALLBACK(GSWPE_OnFindFound), pending);
-  pending->sid_failed = g_signal_connect(fc, "failed-to-find-text",
-                                         G_CALLBACK(GSWPE_OnFindFailed), pending);
+  _GSWPEFindRequest *req = [[[_GSWPEFindRequest alloc] init] autorelease];
+  req->text  = [text copy];
+  req->opts  = opts;
+  req->block = completion ? Block_copy(completion) : NULL;
+  if (_findQueue == nil) _findQueue = [[NSMutableArray alloc] init];
+  [_findQueue addObject:req];
+  if (_findActive == nil) [self _startNextFind];
+}
 
-  webkit_find_controller_search(fc, [text UTF8String], opts, G_MAXUINT);
+- (void)_startNextFind
+{
+  if (_findActive != nil || [_findQueue count] == 0 || _view == NULL) return;
+  _GSWPEFindRequest *req = [[_findQueue objectAtIndex:0] retain];
+  [_findQueue removeObjectAtIndex:0];
+  _findActive = req;   /* owns the retain */
+
+  WebKitFindController *fc = webkit_web_view_get_find_controller(_view);
+  if (fc == NULL) {
+    [self _findFinished:NO];
+    return;
+  }
+  if (_findSidFound == 0) {
+    _findSidFound = g_signal_connect(fc, "found-text",
+                                     G_CALLBACK(GSWPE_OnFindFound), self);
+    _findSidFailed = g_signal_connect(fc, "failed-to-find-text",
+                                      G_CALLBACK(GSWPE_OnFindFailed), self);
+  }
+  webkit_find_controller_search(fc, [req->text UTF8String], req->opts, G_MAXUINT);
+}
+
+- (void)_findFinished:(BOOL)found
+{
+  _GSWPEFindRequest *req = _findActive;
+  if (req == nil) return;   /* an answer nobody is waiting for */
+  _findActive = nil;
+  if (req->block) req->block(found);
+  [req release];
+  [self _startNextFind];
+}
+
+/* Every waiting or running search answers NO; for shutdown. */
+- (void)_failAllFinds
+{
+  NSArray *waiting = [[_findQueue copy] autorelease];
+  [_findQueue removeAllObjects];
+  if (_findActive != nil) {
+    _GSWPEFindRequest *req = _findActive;
+    _findActive = nil;
+    if (req->block) req->block(NO);
+    [req release];
+  }
+  NSEnumerator *e = [waiting objectEnumerator];
+  _GSWPEFindRequest *req;
+  while ((req = [e nextObject]) != nil) {
+    if (req->block) req->block(NO);
+  }
 }
 
 

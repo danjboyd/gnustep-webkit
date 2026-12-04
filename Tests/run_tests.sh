@@ -629,6 +629,41 @@ test_clean_exit() {
 }
 
 # =====================================================================
+find_cmd() {
+  # find_cmd <flags> <text> -> "1" or "0" (or "none" on timeout)
+  local before=$(grep -c "WKDEMO_FIND_RESULT:" "$TEST_LOG")
+  send_cmd "FIND $1 $2"
+  local i=0
+  while [ "$(grep -c "WKDEMO_FIND_RESULT:" "$TEST_LOG")" -le "$before" ] && [ $i -lt 50 ]; do
+    sleep 0.1; i=$((i+1))
+  done
+  grep "WKDEMO_FIND_RESULT:" "$TEST_LOG" | tail -n +$((before+1)) | head -1 | sed -n 's/.*found=\([01]\).*/\1/p' | grep . || echo none
+}
+
+test_find_in_page() {
+  echo "[test_find_in_page]"
+  setup_demo find || return
+  local P=$(encode "<!doctype html><body><p id=a>Apple pie</p><p id=b>banana</p><p id=c>apple tart</p></body>")
+  send_cmd "GOTO data:text/html,$P"
+  wait_for "WKDEMO_LOADED: data:" 10 || { echo "  page never loaded"; teardown_demo; FAIL=$((FAIL+1)); return; }
+  sleep 0.3
+  assert_match "finds a word on the page" "$(find_cmd - banana)" '^1$'
+  assert_match "reports a word that isn't there" "$(find_cmd - zebra)" '^0$'
+  assert_match "case-insensitive by default" "$(find_cmd - APPLE)" '^1$'
+  assert_match "case-sensitive misses another case" "$(find_cmd c APPLE)" '^0$'
+  assert_match "case-sensitive finds the exact case" "$(find_cmd c Apple)" '^1$'
+  assert_match "backwards finds a match" "$(find_cmd b apple)" '^1$'
+  # Two searches back to back: each must get its own answer, in order.
+  local before=$(grep -c "WKDEMO_FIND_RESULT:" "$TEST_LOG")
+  send_cmd "FIND - banana"
+  send_cmd "FIND - zebra"
+  sleep 2
+  assert_match "back-to-back finds each get their own answer" \
+    "$(grep "WKDEMO_FIND_RESULT:" "$TEST_LOG" | tail -n +$((before+1)) | sed 's/.*found=//' | tr '\n' ' ')" '^1 0 $'
+  teardown_demo
+}
+
+# =====================================================================
 test_cookies_via_dom() {
   echo "[test_cookies_via_dom]"
   setup_demo cookies || return
@@ -969,7 +1004,7 @@ test_javascript_types() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \
