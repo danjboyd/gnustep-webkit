@@ -617,6 +617,19 @@ static void test_WKUserContentController_ruleListChanges(void)
  * webView:decidePolicyForNavigationAction:decisionHandler:.  The view
  * is allocated but not initialised: this path uses only the delegate
  * and the current URL, and needs no engine. */
+static void test_WKWebView_textInputClient(void)
+{
+  fprintf(stderr, "[WKWebView NSTextInputClient]\n");
+  WKWebView *wv = [WKWebView alloc];   /* deliberately leaked: never initialised */
+  EXPECT([WKWebView conformsToProtocol:@protocol(NSTextInputClient)],
+         "WKWebView adopts NSTextInputClient");
+  EXPECT([wv hasMarkedText] == NO, "no composition: hasMarkedText is NO");
+  EXPECT([wv markedRange].location == NSNotFound, "no composition: markedRange is NSNotFound");
+  EXPECT([wv selectedRange].location == NSNotFound, "selectedRange is NSNotFound (page text not mirrored)");
+  EXPECT([[wv validAttributesForMarkedText] count] == 0, "no marked-text attributes");
+  EXPECT([wv characterIndexForPoint:NSZeroPoint] == NSNotFound, "characterIndexForPoint: is NSNotFound");
+}
+
 static void test_WKWebView_navigationPolicy(void)
 {
   fprintf(stderr, "[WKWebView navigation policy]\n");
@@ -830,6 +843,7 @@ int main(int argc, const char *argv[])
   test_WKUserContentController_ruleList();
   test_WKUserContentController_ruleListChanges();
   test_WKWebView_navigationPolicy();
+  test_WKWebView_textInputClient();
   test_WKContentRuleListStore();
   test_WKWebpagePreferences();
   test_WKDownload();
