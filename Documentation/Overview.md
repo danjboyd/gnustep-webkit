@@ -132,22 +132,15 @@ using `g_main_context_prepare/query/check/dispatch` driven by
 
 ## Known v1 follow‑ups
 
-1. **Process‑exit clean‑up.** `applicationWillTerminate:` releases the
-   browser controller and calls `_exit(0)` to skip the rest of
-   AppKit's teardown.  The root cause is a use‑after‑free inside
-   `-[NSAutoreleasePool emptyPool]` while WPE/GLib state is being torn
-   down.  The `_exit` works around it cleanly for users; properly
-   fixing it requires coordinating with libgnustep‑gui's signal /
-   terminate path.
-2. **IME (input method editor).** Non‑ASCII *characters* work via
+1. **IME (input method editor).** Non‑ASCII *characters* work via
    direct Unicode keysyms (X11R6 convention), but CJK preedit
    composition isn't wired.  Needs `NSTextInputClient` integration
    with `WebKitInputMethodContext`.
-3. **Real EGL/dma‑buf rendering.** Currently CPU‑side SHM; fine for
+2. **Real EGL/dma‑buf rendering.** Currently CPU‑side SHM; fine for
    static pages, want EGL textures for smooth video / animation.
-4. **PDF / print.** Stubbed; requires a custom WPE build that exposes
+3. **PDF / print.** Stubbed; requires a custom WPE build that exposes
    `webkit_print_operation` (the GTK port has it, WPE port doesn't).
-5. **NSAccessibility / AT‑SPI bridge.** Stubbed at the `NSView`
+4. **NSAccessibility / AT‑SPI bridge.** Stubbed at the `NSView`
    surface; full bridge into WebKit's accessibility tree is a
    separate project.
 

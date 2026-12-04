@@ -161,7 +161,6 @@ Things that don't work yet and the reason:
 | CJK IME preedit | Needs `NSTextInputClient` ↔ `WebKitInputMethodContext` plumbing | Open contribution |
 | EGL / dma‑buf rendering | Currently CPU‑side SHM. EGL textures would give us hardware compositing for video/animation. | Open contribution |
 | `g_main_context` integration into `NSRunLoop` | 60 Hz `NSTimer` works fine; a pollfd‑driven version was tried but introduced WebKit IPC reply latency. | Open contribution |
-| Process‑exit clean teardown | `_exit(0)` workaround avoids a use‑after‑free in libgnustep‑gui's autorelease drain during `terminate:`. | Open contribution (libs‑gui side) |
 | Accessibility | `-accessibilityRoleDescription` stub. Real AT‑SPI ↔ `NSAccessibility` bridge is a separate project. | Open contribution |
 | In‑window tab bar | Demo has `Cmd+N` for new window; full tabs UI is demo polish, not framework work. | Open contribution |
 

@@ -105,18 +105,6 @@
    * timer, disconnects WebKit signals, unrefs the WebKitWebView). */
   [_browsers release];
   _browsers = nil;
-
-  /* Skip the rest of AppKit's teardown.  GNUstep's
-   * -[NSAutoreleasePool emptyPool] sometimes drains objects whose
-   * backing buffers were owned by WPE/GLib subsystems that we just
-   * tore down (or, conversely, are still being touched by the WPE
-   * web process's IPC layer during its own atexit handlers).  The
-   * resulting use-after-free shows up as a SIGSEGV in
-   * -[GSArray dealloc] inside the pool drain — a real defect, but
-   * one we can't fix from outside libgnustep-gui.  All state we
-   * cared about has been flushed; the OS will reclaim the rest. */
-  fflush(NULL);
-  _exit(0);
 }
 
 - (void)dealloc

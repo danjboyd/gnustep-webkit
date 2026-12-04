@@ -84,7 +84,7 @@ setup_demo() {
   WKDEMO_TEST_MODE=1 \
   WKDEMO_TRACE_EVENTS="${WKDEMO_TRACE_EVENTS:-0}" \
   WEBKIT_DEBUG="${WEBKIT_DEBUG:-}" \
-    "$REPO/Demo/WebKitDemo.app/WebKitDemo" <"$TEST_FIFO" 2>"$TEST_LOG" &
+    "$REPO/Demo/WebKitDemo.app/WebKitDemo" <"$TEST_FIFO" 2>"$TEST_LOG" 9>&- &
   TEST_PID=$!
 
   if ! wait_for "WKDEMO_READY" 10; then
@@ -587,6 +587,48 @@ test_content_javascript_off() {
 }
 
 # =====================================================================
+test_clean_exit() {
+  echo "[test_clean_exit]"
+  # The demo quits through AppKit's normal teardown (no _exit): QUIT,
+  # closing the last window, and EOF on stdin must all exit 0 after a
+  # browsing session.  NSZombieEnabled makes a message to any freed
+  # object fail loudly instead of corrupting memory quietly.
+  local how
+  for how in QUIT CLOSE EOF; do
+    NSZombieEnabled=YES setup_demo exit_$how || return
+    local k
+    for k in 1 2; do
+      send_cmd "GOTO data:text/html,$(encode "<title>p$k</title><p>page $k</p><script>setInterval(function(){document.body.dataset.t=Date.now()},5)</script>")"
+      wait_for "WKDEMO_LOADED: data:" 10 || echo "  (page $k did not load)"
+      send_cmd "RESIZE $((700+k*40)) $((500+k*20))"
+    done
+    sleep 0.3
+    case $how in
+      QUIT)  send_cmd "QUIT" ;;
+      CLOSE) send_cmd "CLOSE" ;;
+      EOF)   exec 9>&- ;;
+    esac
+    local i=0
+    while kill -0 "$TEST_PID" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+    local rc
+    if kill -0 "$TEST_PID" 2>/dev/null; then
+      kill -9 "$TEST_PID"; wait "$TEST_PID" 2>/dev/null; rc=hung
+    else
+      wait "$TEST_PID"; rc=$?
+    fi
+    TEST_PID=0
+    local zombies=$(grep -c "message sent to deallocated instance" "$TEST_LOG")
+    if [ "$rc" = 0 ] && [ "$zombies" = 0 ]; then
+      echo "  PASS: exits 0 after $how"; PASS=$((PASS+1))
+    else
+      echo "  FAIL: exits 0 after $how (rc=$rc, freed-object messages=$zombies)"
+      tail -n 8 "$TEST_LOG" | cut -c1-200 | sed 's/^/    /'
+      FAIL=$((FAIL+1))
+    fi
+  done
+}
+
+# =====================================================================
 test_cookies_via_dom() {
   echo "[test_cookies_via_dom]"
   setup_demo cookies || return
@@ -927,7 +969,7 @@ test_javascript_types() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \
