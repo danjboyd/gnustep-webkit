@@ -69,6 +69,7 @@ something else entirely) slot in without touching the public API.
 | `WKContentRuleListStore` | ✅ | compile + persist Safari-style content blockers |
 | `WKDownload` + delegate | ✅ | default UI shows `NSSavePanel` |
 | `WKFindConfiguration` | ✅ | find / find-next / find-previous |
+| Permission requests | ✅ (all refused) | camera, microphone, location, notifications and every other WebKit permission request are refused; there is no API to grant them yet |
 | `takeSnapshot…` | ✅ | the last painted frame as `NSImage`; `rect` crops (view coordinates, top-left origin) and `snapshotWidth` scales; `afterScreenUpdates` is not honoured |
 | `createPDF…` | ✋ stubbed | WPE 2.48 doesn't expose PDF export; reports not-supported |
 | `printOperationWithPrintInfo:` | ✋ stubbed | same reason as PDF |
