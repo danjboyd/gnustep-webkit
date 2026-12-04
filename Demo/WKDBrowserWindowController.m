@@ -75,6 +75,9 @@
    *   FIND <flags> <text>        -> "WKDEMO_FIND_RESULT: found=0|1"
    *                                 (flags: - or b/c/n)
    *   SNAPSHOT [x y w h [width]]  -> "WKDEMO_SNAPSHOT_RESULT: image:WxH tl= c= br="
+   *   IME_MARK <cursor> <text>, IME_COMMIT <text>, IME_UNMARK
+   *                              -> NSTextInputClient on the web view
+   *   KEYCHARS <text>            -> one key event with several characters
    *   CLOSE                      -> close the window (the last one quits)
    *   QUIT
    */
@@ -229,6 +232,43 @@
       fprintf(stderr, "WKDEMO_FIND_RESULT: found=%d\n", [r matchFound] ? 1 : 0);
       fflush(stderr);
     }];
+  } else if ([cmd hasPrefix:@"IME_MARK "]) {
+    /* IME_MARK <cursor> <text>: what an input method does while
+     * composing. */
+    NSString *rest = [cmd substringFromIndex:9];
+    NSRange sp = [rest rangeOfString:@" "];
+    NSUInteger cur = (NSUInteger)[[rest substringToIndex:sp.location] integerValue];
+    [_webView setMarkedText:[rest substringFromIndex:sp.location + 1]
+              selectedRange:NSMakeRange(cur, 0)
+           replacementRange:NSMakeRange(NSNotFound, 0)];
+    fprintf(stderr, "WKDEMO_ACK: IME marked=%d\n", [_webView hasMarkedText] ? 1 : 0);
+    fflush(stderr);
+  } else if ([cmd hasPrefix:@"IME_COMMIT "]) {
+    [_webView insertText:[cmd substringFromIndex:11]
+        replacementRange:NSMakeRange(NSNotFound, 0)];
+    fprintf(stderr, "WKDEMO_ACK: IME marked=%d\n", [_webView hasMarkedText] ? 1 : 0);
+    fflush(stderr);
+  } else if ([cmd isEqualToString:@"IME_UNMARK"]) {
+    [_webView unmarkText];
+    fprintf(stderr, "WKDEMO_ACK: IME marked=%d\n", [_webView hasMarkedText] ? 1 : 0);
+    fflush(stderr);
+  } else if ([cmd hasPrefix:@"KEYCHARS "]) {
+    /* A key event carrying several characters, as GNUstep's XIM
+     * input server delivers an input method's committed text. */
+    NSString *t = [cmd substringFromIndex:9];
+    NSEvent *ev = [NSEvent keyEventWithType:NSKeyDown
+                                   location:NSZeroPoint
+                              modifierFlags:0
+                                  timestamp:0
+                               windowNumber:[[self window] windowNumber]
+                                    context:nil
+                                 characters:t
+                charactersIgnoringModifiers:t
+                                  isARepeat:NO
+                                    keyCode:0];
+    [_webView keyDown:ev];
+    fprintf(stderr, "WKDEMO_ACK: KEYCHARS\n");
+    fflush(stderr);
   } else if ([cmd isEqualToString:@"CLOSE"]) {
     [[self window] performClose:nil];
   } else if ([cmd isEqualToString:@"QUIT"]) {

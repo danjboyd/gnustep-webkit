@@ -69,6 +69,7 @@ something else entirely) slot in without touching the public API.
 | `WKContentRuleListStore` | ✅ | compile + persist Safari-style content blockers |
 | `WKDownload` + delegate | ✅ | default UI shows `NSSavePanel` |
 | `WKFindConfiguration` | ✅ | find / find-next / find-previous |
+| Input methods | ✅ | `NSTextInputClient`: marked text becomes WebKit's composition (compositionstart/update/end, underlined in the field); `insertText:` and multi-character key events (GNUstep's XIM commits) commit text; `firstRectForCharacterRange:` reports the caret for the candidate window |
 | Permission requests | ✅ (all refused) | camera, microphone, location, notifications and every other WebKit permission request are refused; there is no API to grant them yet |
 | `takeSnapshot…` | ✅ | the last painted frame as `NSImage`; `rect` crops (view coordinates, top-left origin) and `snapshotWidth` scales; `afterScreenUpdates` is not honoured |
 | `createPDF…` | ✋ stubbed | WPE 2.48 doesn't expose PDF export; reports not-supported |
@@ -133,15 +134,11 @@ using `g_main_context_prepare/query/check/dispatch` driven by
 
 ## Known v1 follow‑ups
 
-1. **IME (input method editor).** Non‑ASCII *characters* work via
-   direct Unicode keysyms (X11R6 convention), but CJK preedit
-   composition isn't wired.  Needs `NSTextInputClient` integration
-   with `WebKitInputMethodContext`.
-2. **Real EGL/dma‑buf rendering.** Currently CPU‑side SHM; fine for
+1. **Real EGL/dma‑buf rendering.** Currently CPU‑side SHM; fine for
    static pages, want EGL textures for smooth video / animation.
-3. **PDF / print.** Stubbed; requires a custom WPE build that exposes
+2. **PDF / print.** Stubbed; requires a custom WPE build that exposes
    `webkit_print_operation` (the GTK port has it, WPE port doesn't).
-4. **NSAccessibility / AT‑SPI bridge.** Stubbed at the `NSView`
+3. **NSAccessibility / AT‑SPI bridge.** Stubbed at the `NSView`
    surface; full bridge into WebKit's accessibility tree is a
    separate project.
 
