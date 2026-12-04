@@ -698,6 +698,41 @@ test_snapshot_config() {
 }
 
 # =====================================================================
+test_permissions_denied() {
+  echo "[test_permissions_denied]"
+  # A page (a secure context, file:) asks for camera and microphone,
+  # location and notifications.  Fake capture devices are present, so
+  # getUserMedia gets as far as the permission request; every request
+  # must be refused.
+  GSWEBKIT_MOCK_CAPTURE_DEVICES=1 setup_demo perms || return
+  cat > "$TMP/perms.html" <<'HTML'
+<!doctype html><body><script>
+var out = {};
+function done(k, v) { out[k] = v; document.title = JSON.stringify(out); }
+done('secure', String(window.isSecureContext));
+navigator.mediaDevices.getUserMedia({audio: true, video: true})
+  .then(function () { done('media', 'granted'); }, function (e) { done('media', e.name); });
+navigator.geolocation.getCurrentPosition(function () { done('geo', 'granted'); },
+  function (e) { done('geo', 'error' + e.code); }, {timeout: 5000});
+Notification.requestPermission().then(function (p) { done('notify', p); });
+</script></body>
+HTML
+  send_cmd "GOTO file://$TMP/perms.html"
+  wait_for "WKDEMO_LOADED: file:" 10 || { echo "  page never loaded"; teardown_demo; FAIL=$((FAIL+1)); return; }
+  local t="" i=0
+  while [ $i -lt 40 ]; do
+    t=$(eval_js "document.title")
+    case "$t" in *media*geo*notify*|*media*notify*geo*|*geo*media*notify*|*geo*notify*media*|*notify*media*geo*|*notify*geo*media*) break;; esac
+    sleep 0.25; i=$((i+1))
+  done
+  assert_match "the page is a secure context" "$t" '"secure":"true"'
+  assert_match "camera and microphone refused" "$t" '"media":"NotAllowedError"'
+  assert_match "location refused" "$t" '"geo":"error1"'
+  assert_match "notifications refused" "$t" '"notify":"denied"'
+  teardown_demo
+}
+
+# =====================================================================
 test_cookies_via_dom() {
   echo "[test_cookies_via_dom]"
   setup_demo cookies || return
@@ -1038,7 +1073,7 @@ test_javascript_types() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \
