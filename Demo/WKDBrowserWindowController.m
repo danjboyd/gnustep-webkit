@@ -204,8 +204,7 @@
     }];
   } else if ([cmd hasPrefix:@"FIND "]) {
     /* FIND <flags> <text>: flags is "-" or any of b (backwards),
-     * c (case-sensitive), n (no wrap).  Logs the result and the
-     * selection the match left behind. */
+     * c (case-sensitive), n (no wrap).  Logs whether it matched. */
     NSString *rest = [cmd substringFromIndex:5];
     NSRange sp = [rest rangeOfString:@" "];
     NSString *flags = (sp.location == NSNotFound) ? @"-" : [rest substringToIndex:sp.location];
