@@ -72,6 +72,8 @@
    *                                 frame size, URL, title, loading flag,
    *                                 selection length)
    *   RESIZE <width> <height>    -> resize the window
+   *   FIND <flags> <text>        -> "WKDEMO_FIND_RESULT: found=0|1"
+   *                                 (flags: - or b/c/n)
    *   CLOSE                      -> close the window (the last one quits)
    *   QUIT
    */
@@ -198,6 +200,24 @@
   } else if ([cmd isEqualToString:@"SNAPSHOT"]) {
     [self _testSnapshotInto:^(NSString *out) {
       fprintf(stderr, "WKDEMO_SNAPSHOT_RESULT: %s\n", [out UTF8String]);
+      fflush(stderr);
+    }];
+  } else if ([cmd hasPrefix:@"FIND "]) {
+    /* FIND <flags> <text>: flags is "-" or any of b (backwards),
+     * c (case-sensitive), n (no wrap).  Logs the result and the
+     * selection the match left behind. */
+    NSString *rest = [cmd substringFromIndex:5];
+    NSRange sp = [rest rangeOfString:@" "];
+    NSString *flags = (sp.location == NSNotFound) ? @"-" : [rest substringToIndex:sp.location];
+    NSString *text = (sp.location == NSNotFound) ? rest : [rest substringFromIndex:sp.location + 1];
+    WKFindConfiguration *cfg = [[[WKFindConfiguration alloc] init] autorelease];
+    [cfg setBackwards:[flags rangeOfString:@"b"].location != NSNotFound];
+    [cfg setCaseSensitive:[flags rangeOfString:@"c"].location != NSNotFound];
+    [cfg setWraps:[flags rangeOfString:@"n"].location == NSNotFound];
+    [_webView findString:text
+           configuration:cfg
+       completionHandler:^(WKFindResult *r) {
+      fprintf(stderr, "WKDEMO_FIND_RESULT: found=%d\n", [r matchFound] ? 1 : 0);
       fflush(stderr);
     }];
   } else if ([cmd isEqualToString:@"CLOSE"]) {
