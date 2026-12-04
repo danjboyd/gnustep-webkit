@@ -203,6 +203,93 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
   [pool release];
 }
 
+/* ------------------------------------------------------------------ */
+/* Input method context.  WebKit asks this object for the composition
+ * (preedit) text and listens to its signals; WKWebView's
+ * NSTextInputClient methods feed it.  It filters no key events: the
+ * GNUstep input server has already done that before -keyDown:. */
+
+typedef struct _GSWKIMContext {
+  WebKitInputMethodContext parent_instance;
+  gchar *preedit;          /* UTF-8, never NULL */
+  guint  cursor;           /* in characters */
+  int    caret_x, caret_y, caret_w, caret_h;
+} GSWKIMContext;
+
+typedef struct _GSWKIMContextClass {
+  WebKitInputMethodContextClass parent_class;
+} GSWKIMContextClass;
+
+G_DEFINE_TYPE(GSWKIMContext, gswk_im_context, WEBKIT_TYPE_INPUT_METHOD_CONTEXT)
+
+static void gswk_im_get_preedit(WebKitInputMethodContext *ctx, gchar **text,
+                                GList **underlines, guint *cursor_offset)
+{
+  GSWKIMContext *im = (GSWKIMContext *)ctx;
+  if (text) *text = g_strdup(im->preedit);
+  if (underlines) {
+    *underlines = NULL;
+    glong n = g_utf8_strlen(im->preedit, -1);
+    if (n > 0)
+      *underlines = g_list_prepend(NULL, webkit_input_method_underline_new(0, (guint)n));
+  }
+  if (cursor_offset) *cursor_offset = im->cursor;
+}
+
+static gboolean gswk_im_filter_key_event(WebKitInputMethodContext *ctx, gpointer ev)
+{
+  (void)ctx; (void)ev;
+  return FALSE;
+}
+
+static void gswk_im_notify_cursor_area(WebKitInputMethodContext *ctx,
+                                       int x, int y, int w, int h)
+{
+  GSWKIMContext *im = (GSWKIMContext *)ctx;
+  im->caret_x = x; im->caret_y = y; im->caret_w = w; im->caret_h = h;
+}
+
+static void gswk_im_set_preedit(GSWKIMContext *im, const char *utf8, guint cursor)
+{
+  gboolean was = (im->preedit[0] != '\0');
+  gboolean now = (utf8 != NULL && utf8[0] != '\0');
+  if (!was && !now) return;
+  if (!was) g_signal_emit_by_name(im, "preedit-started");
+  g_free(im->preedit);
+  im->preedit = g_strdup(now ? utf8 : "");
+  im->cursor  = now ? cursor : 0;
+  g_signal_emit_by_name(im, "preedit-changed");
+  if (!now) g_signal_emit_by_name(im, "preedit-finished");
+}
+
+static void gswk_im_reset(WebKitInputMethodContext *ctx)
+{
+  /* WebKit dropped the composition (focus moved, the page reset the
+   * field): forget it without committing. */
+  gswk_im_set_preedit((GSWKIMContext *)ctx, "", 0);
+}
+
+static void gswk_im_finalize(GObject *obj)
+{
+  g_free(((GSWKIMContext *)obj)->preedit);
+  G_OBJECT_CLASS(gswk_im_context_parent_class)->finalize(obj);
+}
+
+static void gswk_im_context_class_init(GSWKIMContextClass *klass)
+{
+  WebKitInputMethodContextClass *ic = WEBKIT_INPUT_METHOD_CONTEXT_CLASS(klass);
+  ic->get_preedit        = gswk_im_get_preedit;
+  ic->filter_key_event   = gswk_im_filter_key_event;
+  ic->notify_cursor_area = gswk_im_notify_cursor_area;
+  ic->reset              = gswk_im_reset;
+  G_OBJECT_CLASS(klass)->finalize = gswk_im_finalize;
+}
+
+static void gswk_im_context_init(GSWKIMContext *im)
+{
+  im->preedit = g_strdup("");
+}
+
 @interface GSWebKitWPE ()
 - (void)deliverFrameFromShmBuffer:(struct wpe_fdo_shm_exported_buffer *)buf;
 - (void)handleScriptDialog:(WebKitScriptDialog *)dialog;
@@ -247,6 +334,7 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
   gulong                    _signalDownloadStarted;
   gulong                    _signalDecidePolicy;
   gulong                    _signalPermissionRequest;
+  GSWKIMContext            *_imContext;          /* owned */
 
   NSMutableDictionary      *_handlerSignalIds;   /* name -> NSNumber(gulong) */
 
@@ -313,6 +401,9 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
 
   _settings    = webkit_web_view_get_settings(_view);          /* unowned */
   _userContent = webkit_web_view_get_user_content_manager(_view); /* unowned */
+
+  _imContext = g_object_new(gswk_im_context_get_type(), NULL);
+  webkit_web_view_set_input_method_context(_view, WEBKIT_INPUT_METHOD_CONTEXT(_imContext));
 
   [self installInitialSettingsFrom:config];
   [self installSchemeHandlersFrom:config];
@@ -513,6 +604,10 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
     g_object_unref(_view);
     _view = NULL;
   }
+  if (_imContext != NULL) {
+    g_object_unref(_imContext);
+    _imContext = NULL;
+  }
   if (_netSession != NULL) {
     g_object_unref(_netSession);
     _netSession = NULL;
@@ -689,6 +784,54 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
   while ((req = [e nextObject]) != nil) {
     if (req->block) req->block(NO);
   }
+}
+
+
+/* ------------------------------------------------------------------ */
+#pragma mark Input method
+
+static guint GSWPE_CharOffset(NSString *s, NSUInteger utf16)
+{
+  if (utf16 > [s length]) utf16 = [s length];
+  return (guint)g_utf8_strlen([[s substringToIndex:utf16] UTF8String], -1);
+}
+
+- (void)setMarkedText:(NSString *)text cursor:(NSUInteger)cursor
+{
+  if (_imContext == NULL) return;
+  gswk_im_set_preedit(_imContext, [text UTF8String], GSWPE_CharOffset(text, cursor));
+}
+
+- (void)commitText:(NSString *)text
+{
+  if (_imContext == NULL) return;
+  /* As input methods do: commit (which ends WebKit's composition with
+   * this text), then report the preedit gone. */
+  gboolean composing = (_imContext->preedit[0] != '\0');
+  if (composing) {
+    g_free(_imContext->preedit);
+    _imContext->preedit = g_strdup("");
+    _imContext->cursor = 0;
+  }
+  if ([text length] > 0)
+    g_signal_emit_by_name(_imContext, "committed", [text UTF8String]);
+  if (composing) {
+    g_signal_emit_by_name(_imContext, "preedit-changed");
+    g_signal_emit_by_name(_imContext, "preedit-finished");
+  }
+}
+
+- (NSString *)markedText
+{
+  if (_imContext == NULL) return @"";
+  return [NSString stringWithUTF8String:_imContext->preedit];
+}
+
+- (NSRect)caretRect
+{
+  if (_imContext == NULL) return NSZeroRect;
+  return NSMakeRect(_imContext->caret_x, _imContext->caret_y,
+                    _imContext->caret_w, _imContext->caret_h);
 }
 
 

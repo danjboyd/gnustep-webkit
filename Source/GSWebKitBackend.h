@@ -173,6 +173,12 @@ typedef NS_ENUM(NSInteger, GSWebKitPointerEventType) {
             wraps:(BOOL)wraps
         completion:(void (^)(BOOL matchFound))completion;
 
+/* Input method (composition).  Cursor is a UTF-16 offset into text. */
+- (void)setMarkedText:(NSString *)text cursor:(NSUInteger)cursor;
+- (void)commitText:(NSString *)text;
+- (NSString *)markedText;
+- (NSRect)caretRect;            /* view coordinates, top-left origin */
+
 /* User content. */
 - (void)addUserScript:(NSString *)source
         injectionTime:(NSInteger)injectionTime

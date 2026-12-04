@@ -76,7 +76,16 @@ static int GSWK_TraceEvents(void)
   } while (0)
 
 
-@interface WKWebView () <GSWebKitBackendHost>
+@interface WKWebView () <GSWebKitBackendHost, NSTextInputClient>
+@end
+
+/* Protocols adopted only in the class extension above are not
+ * recorded in the runtime with this toolchain (class_copyProtocolList
+ * comes back empty), so input servers asking conformsToProtocol:
+ * would be told NO.  A category carries the adoption at load time. */
+@interface WKWebView (GSTextInputClient) <NSTextInputClient>
+@end
+@implementation WKWebView (GSTextInputClient)
 @end
 
 
@@ -709,8 +718,8 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
       /* Non-ASCII Unicode: X11 keysyms in the range 0x01000100..
        * 0x0110FFFF are direct Unicode codepoints (X11R6+ convention).
        * Lets users type accented Latin, Cyrillic, Greek etc.
-       * without an IME.  CJK preedit composition still needs
-       * NSTextInputClient + WebKitInputMethodContext plumbing. */
+       * without an IME.  Input methods (CJK composition) come
+       * through NSTextInputClient below. */
       if (c >= 0x80 && c < NSF1FunctionKey) {
         return 0x01000000u | (uint32_t)c;
       }
@@ -747,6 +756,15 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
     return;
   }
 
+  /* The GNUstep input server (XIM) delivers an input method's
+   * committed text as one key event whose characters are the whole
+   * string.  A keysym carries one character, so commit the string
+   * through the input method context instead. */
+  if ([raw length] > 1 && !clipModifier) {
+    [self insertText:raw replacementRange:NSMakeRange(NSNotFound, 0)];
+    return;
+  }
+
   uint32_t keysym = GSWK_KeysymFromEvent(event);
   if (keysym != 0) {
     [_backend dispatchKeyCode:keysym
@@ -754,6 +772,105 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
                      modifiers:GSWK_ModsFromEvent(event)
                      timestamp:GSWK_TimestampFromEvent(event)];
   }
+}
+
+/* NSTextInputClient: an input method's composition (marked text)
+ * and committed text, fed to WebKit's input method context.  WebKit
+ * shows the marked text in the focused field, underlined, and fires
+ * compositionstart / compositionupdate / compositionend. */
+
+static NSString *GSWK_PlainString(id string)
+{
+  if ([string isKindOfClass:[NSAttributedString class]]) return [string string];
+  if ([string isKindOfClass:[NSString class]]) return string;
+  return @"";
+}
+
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange
+{
+  (void)replacementRange;
+  [_backend commitText:GSWK_PlainString(string)];
+}
+
+- (void)insertText:(id)string
+{
+  [self insertText:string replacementRange:NSMakeRange(NSNotFound, 0)];
+}
+
+- (void)setMarkedText:(id)string
+        selectedRange:(NSRange)selectedRange
+     replacementRange:(NSRange)replacementRange
+{
+  (void)replacementRange;
+  NSString *s = GSWK_PlainString(string);
+  NSUInteger cursor = (selectedRange.location == NSNotFound) ? [s length] : NSMaxRange(selectedRange);
+  [_backend setMarkedText:s cursor:cursor];
+}
+
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange
+{
+  [self setMarkedText:string selectedRange:selectedRange
+     replacementRange:NSMakeRange(NSNotFound, 0)];
+}
+
+- (void)unmarkText
+{
+  /* Accept the composition as it stands. */
+  NSString *marked = [_backend markedText];
+  if ([marked length] > 0) [_backend commitText:marked];
+}
+
+- (BOOL)hasMarkedText
+{
+  return [[_backend markedText] length] > 0;
+}
+
+- (NSRange)markedRange
+{
+  NSUInteger n = [[_backend markedText] length];
+  return n > 0 ? NSMakeRange(0, n) : NSMakeRange(NSNotFound, 0);
+}
+
+- (NSRange)selectedRange
+{
+  return NSMakeRange(NSNotFound, 0);   /* the page's text isn't mirrored here */
+}
+
+- (NSArray *)validAttributesForMarkedText
+{
+  return [NSArray array];
+}
+
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range
+                                                actualRange:(NSRangePointer)actualRange
+{
+  (void)range;
+  if (actualRange) *actualRange = NSMakeRange(NSNotFound, 0);
+  return nil;
+}
+
+- (NSUInteger)characterIndexForPoint:(NSPoint)point
+{
+  (void)point;
+  return NSNotFound;
+}
+
+/* Where the input method should put its candidate window: the caret
+ * WebKit last reported, in screen coordinates. */
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange
+{
+  if (actualRange) *actualRange = range;
+  NSRect r = [_backend caretRect];
+  if (r.size.height <= 0) r.size.height = 1;
+  r = [self convertRect:r toView:nil];
+  NSWindow *w = [self window];
+  if (w != nil) r.origin = [w convertBaseToScreen:r.origin];
+  return r;
+}
+
+- (void)doCommandBySelector:(SEL)selector
+{
+  (void)selector;
 }
 
 /* Standard responder-chain selectors so Edit-menu items wired with

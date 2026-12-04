@@ -733,6 +733,53 @@ HTML
 }
 
 # =====================================================================
+test_input_method() {
+  echo "[test_input_method]"
+  # An input method composing Japanese in a text field: marked text
+  # (composition) through NSTextInputClient, then the commit; and the
+  # XIM path, where the committed string arrives as one key event.
+  setup_demo ime || return
+  local PAGE=$(encode '<!doctype html><body><input id=f><script>
+window.ev = [];
+var f = document.getElementById("f");
+["compositionstart", "compositionupdate", "compositionend"].forEach(function (t) {
+  f.addEventListener(t, function (e) { ev.push(t.replace("composition", "") + ":" + e.data); });
+});
+</script></body>')
+  send_cmd "GOTO data:text/html,$PAGE"
+  wait_for "WKDEMO_LOADED:" 10 || { teardown_demo; FAIL=$((FAIL+1)); return; }
+  sleep 0.3
+  local wid
+  wid=$(DISPLAY=$XDISP xdotool search --name "GNUstep WebKit Demo" | head -n 1)
+  DISPLAY=$XDISP xdotool windowmove "$wid" 0 0 2>/dev/null
+  sleep 0.2
+  DISPLAY=$XDISP xdotool mousemove --sync 100 100
+  DISPLAY=$XDISP xdotool click 1
+  sleep 0.2
+  eval_js "document.getElementById('f').focus()" >/dev/null
+  sleep 0.2
+
+  send_cmd "IME_MARK 1 に"; sleep 0.2
+  send_cmd "IME_MARK 2 にほ"; sleep 0.3
+  assert_match "the composition shows in the field" \
+    "$(eval_js "document.getElementById('f').value")" '^string にほ$'
+  send_cmd "IME_COMMIT 日本"; sleep 0.3
+  assert_match "committing replaces the composition" \
+    "$(eval_js "document.getElementById('f').value")" '^string 日本$'
+  assert_match "composition events fire in order" \
+    "$(eval_js "ev.join(',')")" '^string start:,update:に,update:にほ,(update:日本,)?end:日本$'
+  send_cmd "KEYCHARS 語です"; sleep 0.3
+  assert_match "a multi-character key event inserts every character" \
+    "$(eval_js "document.getElementById('f').value")" '^string 日本語です$'
+  send_cmd "IME_MARK 1 か"; sleep 0.2
+  send_cmd "IME_UNMARK"; sleep 0.3
+  assert_match "unmarkText keeps the composition" \
+    "$(eval_js "document.getElementById('f').value")" '^string 日本語ですか$'
+  assert_match "no composition is left marked" "$(grep 'WKDEMO_ACK: IME' "$TEST_LOG" | tail -1)" 'marked=0$'
+  teardown_demo
+}
+
+# =====================================================================
 test_cookies_via_dom() {
   echo "[test_cookies_via_dom]"
   setup_demo cookies || return
@@ -1073,7 +1120,7 @@ test_javascript_types() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \
