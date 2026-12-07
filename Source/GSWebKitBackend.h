@@ -226,6 +226,9 @@ typedef NS_ENUM(NSInteger, GSWebKitPointerEventType) {
             deltaY:(double)dy
                 modifiers:(uint32_t)modifiers
                 timestamp:(uint32_t)timestamp;
+/* Whether the page has the keyboard focus. */
+- (void)setFocused:(BOOL)focused;
+
 - (void)dispatchKeyCode:(uint32_t)keysym
               pressed:(BOOL)pressed
                 modifiers:(uint32_t)modifiers

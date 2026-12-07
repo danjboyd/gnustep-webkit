@@ -90,6 +90,9 @@ static WKContentRuleList *gTestRules = nil;
    *   RULES_CLEAR                -> remove WKDEMO_RULES' content rule list
    *   NEW_VIEW                   -> replace the web view, as Mail does for each
    *                                 message, with the same rule list
+   *   FOCUS_PAGE                 -> make the web view first responder
+   *   RESPONDER                  -> "WKDEMO_RESPONDER: page|before|after|other"
+   *                                 (its neighbours in the key view loop)
    *   CLOSE                      -> close the window (the last one quits)
    *   QUIT
    */
@@ -346,6 +349,16 @@ static WKContentRuleList *gTestRules = nil;
     [old setUIDelegate:nil];
     [old release];
     fprintf(stderr, "WKDEMO_ACK: NEW_VIEW\n");
+    fflush(stderr);
+  } else if ([cmd isEqualToString:@"FOCUS_PAGE"]) {
+    [[self window] makeFirstResponder:_webView];
+  } else if ([cmd isEqualToString:@"RESPONDER"]) {
+    /* A field being edited has the window's field editor as responder. */
+    id r = [[self window] firstResponder];
+    if ([r isKindOfClass:[NSText class]] && [r isFieldEditor]) r = [r delegate];
+    fprintf(stderr, "WKDEMO_RESPONDER: %s\n",
+            r == _webView ? "page" : r == _evalButton ? "before"
+            : r == _statusField ? "after" : "other");
     fflush(stderr);
   } else if ([cmd isEqualToString:@"CLOSE"]) {
     [[self window] performClose:nil];

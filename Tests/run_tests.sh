@@ -1017,6 +1017,53 @@ test_keyboard_reading() {
   teardown_demo
 }
 
+test_tab_leaves_page() {
+  echo "[test_tab_leaves_page]"
+  # Tab past the page's last link goes to the window's next control, and
+  # Shift-Tab past the first to the previous one (page scripts off).
+  WKDEMO_CONTENT_JS=0 setup_demo tabs || return
+  responder() {
+    local n=$(grep -c WKDEMO_RESPONDER "$TEST_LOG") i=0
+    send_cmd "RESPONDER"
+    while [ "$(grep -c WKDEMO_RESPONDER "$TEST_LOG")" = "$n" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done
+    grep WKDEMO_RESPONDER "$TEST_LOG" | tail -n 1 | sed 's/.*: //'
+  }
+  press() { DISPLAY=$XDISP xdotool key --clearmodifiers "$1"; sleep 1; }
+  load() {
+    send_cmd "GOTO data:text/html,$(encode "<!doctype html><title>$1</title>$2")"
+    local i=0
+    while [ "$(eval_js document.title)" != "string $1" ] && [ $i -lt 20 ]; do sleep 0.3; i=$((i+1)); done
+    sleep 0.5
+  }
+  load links '<a id=l1 href="myapp://x/one">one</a> <a id=l2 href="myapp://x/two">two</a>'
+  local wid
+  wid=$(DISPLAY=$XDISP xdotool search --name "GNUstep WebKit Demo" | head -n 1)
+  DISPLAY=$XDISP xdotool windowmove "$wid" 0 0 2>/dev/null
+  DISPLAY=$XDISP xdotool mousemove --sync 400 400 click 1
+  sleep 0.5
+  send_cmd "FOCUS_PAGE"; sleep 0.3
+  eval_js "document.getElementById('l1').focus()" >/dev/null
+  press Tab
+  assert_eq "Tab between links stays in the page" "$(responder) $(eval_js 'document.activeElement.id')" "page string l2"
+  press Tab
+  assert_eq "Tab from the last link leaves the page" "$(responder)" "after"
+  send_cmd "FOCUS_PAGE"; sleep 0.3
+  eval_js "document.getElementById('l2').focus()" >/dev/null
+  press shift+Tab
+  assert_eq "Shift-Tab between links stays in the page" "$(responder) $(eval_js 'document.activeElement.id')" "page string l1"
+  press shift+Tab
+  assert_eq "Shift-Tab from the first link leaves the page" "$(responder)" "before"
+  press Tab
+  assert_eq "Tab comes back to the page" "$(responder)" "page"
+  press Tab
+  assert_match "and Tab then reaches a link" "$(responder) $(eval_js 'document.activeElement.id')" "^page string l[12]"
+  load nolinks '<p>nothing to focus'
+  send_cmd "FOCUS_PAGE"; sleep 0.3
+  press Tab
+  assert_eq "a page with no links doesn't trap Tab" "$(responder)" "after"
+  teardown_demo
+}
+
 test_downloads() {
   echo "[test_downloads]"
   # Real downloads from a local server, which sends slow-* files at
@@ -1565,7 +1612,7 @@ test_frame_orientation() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads keyboard_reading accessibility_tree content_blocking save_panel \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads tab_leaves_page keyboard_reading accessibility_tree content_blocking save_panel \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \

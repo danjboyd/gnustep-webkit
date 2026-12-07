@@ -635,6 +635,24 @@ static void gswk_im_context_init(GSWKIMContext *im)
   [_downloads removeObjectIdenticalTo:d];
 }
 
+- (void)setFocused:(BOOL)focused
+{
+  if (_exportable == NULL) return;
+  struct wpe_view_backend *backend =
+      wpe_view_backend_exportable_fdo_get_view_backend(_exportable);
+  if (focused) {
+    /* All three: WebKit starts with every state on, and takes the first
+     * state it is told as the whole. */
+    wpe_view_backend_add_activity_state(backend,
+        wpe_view_activity_state_visible | wpe_view_activity_state_focused
+        | wpe_view_activity_state_in_window);
+  } else {
+    wpe_view_backend_add_activity_state(backend,
+        wpe_view_activity_state_visible | wpe_view_activity_state_in_window);
+    wpe_view_backend_remove_activity_state(backend, wpe_view_activity_state_focused);
+  }
+}
+
 - (void)shutdown
 {
   NSArray *downloads = [NSArray arrayWithArray:_downloads];

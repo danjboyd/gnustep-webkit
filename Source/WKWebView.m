@@ -111,6 +111,8 @@ static int GSWK_TraceEvents(void)
    * through delegate callbacks. */
   WKNavigation *_currentNavigation;
   WKNavigationResponse *_downloadResponse;   /* answered Download; its download is about to start */
+  BOOL _tabBackwards;    /* -_leavePageIfTabbedOut: */
+  int _tabChecks;
   uint64_t      _navigationCounter;
 
   /* Bitmask of buttons currently held.  WPE expects these bits ORed
@@ -202,6 +204,7 @@ static int GSWK_TraceEvents(void)
 
 - (void)dealloc
 {
+  [NSObject cancelPreviousPerformRequestsWithTarget:self];
   [[_configuration userContentController] _removeWebView:self];
   if (_backend != nil) {
     [_backend setHost:nil];
@@ -281,8 +284,16 @@ static int GSWK_TraceEvents(void)
   return YES;
 }
 
+/* The page has the keyboard focus while the view is first responder. */
 - (BOOL)becomeFirstResponder
 {
+  [_backend setFocused:YES];
+  return YES;
+}
+
+- (BOOL)resignFirstResponder
+{
+  [_backend setFocused:NO];
   return YES;
 }
 
@@ -792,7 +803,56 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
                        pressed:YES
                      modifiers:GSWK_ModsFromEvent(event)
                      timestamp:GSWK_TimestampFromEvent(event)];
+    if (keysym == GS_WKKEY_Tab
+        && !(mods & (NSEventModifierFlagControl | NSEventModifierFlagOption
+                     | NSEventModifierFlagCommand))) {
+      [self _leavePageIfTabbedOut:(mods & NSEventModifierFlagShift) != 0];
+    }
   }
+}
+
+/* After Tab (or Shift-Tab) goes past the page's last (or first) focusable
+ * element, the page gives up its focus, and the key view loop goes on.
+ * WPE doesn't report that, so ask the page.  The question can overtake
+ * the key, which waits for WebKit to finish with earlier ones: ask a few
+ * times, for a third of a second. */
+- (void)_leavePageIfTabbedOut:(BOOL)backwards
+{
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(_checkTabbedOut:)
+                                             object:nil];
+  _tabBackwards = backwards;
+  _tabChecks = 5;
+  [self _checkTabbedOutSoon];
+}
+
+- (void)_checkTabbedOutSoon
+{
+  [self performSelector:@selector(_checkTabbedOut:) withObject:nil afterDelay:0.06];
+}
+
+- (void)_checkTabbedOut:(id)unused
+{
+  (void)unused;
+  if (_tabChecks <= 0 || [[self window] firstResponder] != self) return;
+  _tabChecks--;
+  [self evaluateJavaScript:@"String(document.hasFocus())"
+         completionHandler:^(id result, NSError *error) {
+    if (error != nil || [[self window] firstResponder] != self) return;
+    if (![result isEqual:@"false"]) {
+      [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                               selector:@selector(_checkTabbedOut:)
+                                                 object:nil];
+      [self _checkTabbedOutSoon];
+      return;
+    }
+    _tabChecks = 0;
+    if (_tabBackwards) {
+      [[self window] selectKeyViewPrecedingView:self];
+    } else {
+      [[self window] selectKeyViewFollowingView:self];
+    }
+  }];
 }
 
 /* NSTextInputClient: an input method's composition (marked text)
