@@ -11,7 +11,7 @@ Reviewed 2026-12-07, with page scripts off (`allowsContentJavaScript = NO`).
 | Larger text | Page zoom works | `zoom_roundtrip` |
 | Find text | Works | `find_in_page` |
 | Leave the page with Tab | Works: see below | `tab_leaves_page` |
-| Screen reader | **Doesn't work**: GNUstep has no AT-SPI bridge, so nothing would read what WKWebView exposes. WebKit has its own AT-SPI tree, to connect once there is one. | none |
+| Screen reader | **Doesn't work**: WebKit describes the page, but GNUstep doesn't put the app on the accessibility bus. See [ScreenReaders.md](ScreenReaders.md). | `accessibility_tree` (the page only) |
 
 ## How Tab leaves the page
 
