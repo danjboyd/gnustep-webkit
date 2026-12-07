@@ -88,9 +88,6 @@ Unchanged since v0.1.0.  Big-ticket items still:
 - `WKContentRuleListStore` actually compiling JSON rules and
   blocking a request.  The class is covered structurally; the
   compile path isn't exercised.
-- `WKDownload` lifecycle end-to-end with a real `download-started`
-  signal firing.  We test the API surface, not a real download
-  completing.
 - Cursor shape changes via the mouse-target-changed signal.
 - File chooser (NSOpenPanel) panel callback (modal panels trip up
   xdotool sequencing in CI).

@@ -78,6 +78,8 @@
    *   IME_MARK <cursor> <text>, IME_COMMIT <text>, IME_UNMARK
    *                              -> NSTextInputClient on the web view
    *   KEYCHARS <text>            -> one key event with several characters
+   *   DOWNLOAD_PROGRESS, DOWNLOAD_CANCEL
+   *                              -> the latest download (WKDEMO_DOWNLOAD_*)
    *   CLOSE                      -> close the window (the last one quits)
    *   QUIT
    */
@@ -269,6 +271,16 @@
     [_webView keyDown:ev];
     fprintf(stderr, "WKDEMO_ACK: KEYCHARS\n");
     fflush(stderr);
+  } else if ([cmd isEqualToString:@"DOWNLOAD_PROGRESS"]) {
+    fprintf(stderr, "WKDEMO_DOWNLOAD_PROGRESS: %lld/%lld\n",
+            (long long)[[_download progress] completedUnitCount],
+            (long long)[[_download progress] totalUnitCount]);
+    fflush(stderr);
+  } else if ([cmd isEqualToString:@"DOWNLOAD_CANCEL"]) {
+    [_download cancel:^(NSData *resumeData) {
+      fprintf(stderr, "WKDEMO_DOWNLOAD_CANCELLED\n");
+      fflush(stderr);
+    }];
   } else if ([cmd isEqualToString:@"CLOSE"]) {
     [[self window] performClose:nil];
   } else if ([cmd isEqualToString:@"QUIT"]) {
@@ -290,6 +302,8 @@
   [_findBar release];
   [_findField release];
   [_findStatus release];
+  [_download setDelegate:nil];
+  [_download release];
   [_webView release];
   [_addressField release];
   [_jsField release];
@@ -816,6 +830,88 @@ static NSString *WKDHex(NSBitmapImageRep *rep, NSInteger x, NSInteger y)
     return;
   }
   decisionHandler(WKNavigationActionPolicyAllow);
+}
+
+/* What WebKit can't show is downloaded. */
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationResponse:(WKNavigationResponse *)response
+                      decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler
+{
+  (void)webView;
+  decisionHandler([response canShowMIMEType] ? WKNavigationResponsePolicyAllow
+                                             : WKNavigationResponsePolicyDownload);
+}
+
+/* With no delegate set, a download asks where to save.  Test mode saves
+ * in $WKDEMO_DOWNLOAD_DIR instead and logs what happens: a moment later
+ * for a name starting "later", and not at all for "refuse". */
+- (void)_startedDownload:(WKDownload *)download from:(const char *)source
+{
+  if (!_testMode) return;
+  [_download release];
+  _download = [download retain];
+  [download setDelegate:self];
+  fprintf(stderr, "WKDEMO_DOWNLOAD_STARTED: %s %s\n", source,
+          [[[[download originalRequest] URL] absoluteString] UTF8String] ?: "");
+  fflush(stderr);
+}
+
+- (void)webView:(WKWebView *)webView
+    navigationAction:(WKNavigationAction *)action
+   didBecomeDownload:(WKDownload *)download
+{
+  (void)webView; (void)action;
+  [self _startedDownload:download from:"action"];
+}
+
+- (void)webView:(WKWebView *)webView
+    navigationResponse:(WKNavigationResponse *)response
+     didBecomeDownload:(WKDownload *)download
+{
+  (void)webView; (void)response;
+  [self _startedDownload:download from:"response"];
+}
+
+- (void)download:(WKDownload *)download
+    decideDestinationUsingResponse:(NSURLResponse *)response
+                 suggestedFilename:(NSString *)name
+                 completionHandler:(void (^)(NSURL *))completionHandler
+{
+  (void)download;
+  const char *dir = getenv("WKDEMO_DOWNLOAD_DIR");
+  NSURL *dest = nil;
+  if (dir != NULL && ![name hasPrefix:@"refuse"]) {
+    dest = [NSURL fileURLWithPath:
+        [[NSString stringWithUTF8String:dir] stringByAppendingPathComponent:name]];
+  }
+  fprintf(stderr, "WKDEMO_DOWNLOAD_NAME: %s length=%lld\n", [name UTF8String],
+          (long long)[response expectedContentLength]);
+  fflush(stderr);
+  if ([name hasPrefix:@"later"]) {
+    void (^handler)(NSURL *) = [completionHandler copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+      handler(dest);
+      [handler release];
+    });
+    return;
+  }
+  completionHandler(dest);
+}
+
+- (void)downloadDidFinish:(WKDownload *)download
+{
+  fprintf(stderr, "WKDEMO_DOWNLOAD_FINISHED: %lld\n",
+          (long long)[[download progress] completedUnitCount]);
+  fflush(stderr);
+}
+
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error
+                                              resumeData:(NSData *)resumeData
+{
+  (void)download; (void)resumeData;
+  fprintf(stderr, "WKDEMO_DOWNLOAD_FAILED: %s\n", [[error localizedDescription] UTF8String]);
+  fflush(stderr);
 }
 
 - (void)webView:(WKWebView *)webView

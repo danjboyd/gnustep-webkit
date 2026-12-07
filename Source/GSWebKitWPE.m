@@ -44,6 +44,8 @@
 #import <WebKit/WKError.h>
 #import <WebKit/WKNavigationAction.h>
 
+#import <WebKit/WKNavigationDelegate.h>
+
 #include <stdint.h>
 #include <string.h>
 
@@ -82,12 +84,7 @@ static gboolean GSWPE_OnRunFileChooser(WebKitWebView *view,
 static void     GSWPE_OnDownloadStarted(GObject *source,
                                         WebKitDownload *download,
                                         gpointer ud);
-static gboolean GSWPE_OnDownloadDecideDestination(WebKitDownload *download,
-                                                  const gchar *suggested,
-                                                  gpointer ud);
-static void     GSWPE_OnDownloadFinished(WebKitDownload *download, gpointer ud);
-static void     GSWPE_OnDownloadFailed(WebKitDownload *download,
-                                        GError *error, gpointer ud);
+static NSURLResponse *GSWPE_CopyResponse(WebKitURIResponse *r);
 static void GSWPE_OnScriptMessageReceived(WebKitUserContentManager *mgr,
                                           JSCValue *value, gpointer ud);
 /* Every permission a page asks for (camera, microphone, screen,
@@ -290,7 +287,29 @@ static void gswk_im_context_init(GSWKIMContext *im)
   im->preedit = g_strdup("");
 }
 
+/* One running download: the WebKitDownload, its signals and the
+ * WKDownload the app sees.  The backend keeps it until it ends. */
+@interface _GSWPEDownload : NSObject <GSWebKitEngineDownload>
+{
+  WebKitDownload *_download;      /* ref'd; NULL once ended */
+  GSWebKitWPE    *_backend;       /* not retained; nil once ended */
+  WKDownload     *_public;
+  NSError        *_error;
+  NSMutableArray *_cancelBlocks;
+  BOOL            _cancelled;
+}
+- (instancetype)initWithDownload:(WebKitDownload *)download backend:(GSWebKitWPE *)backend;
+- (WKDownload *)publicDownload;
+- (void)abandon;
+- (void)decideDestination:(const gchar *)suggested;
+- (void)receivedData;
+- (void)failed:(GError *)err;
+- (void)finished;
+@end
+
 @interface GSWebKitWPE ()
+- (void)_downloadStarted:(WebKitDownload *)download;
+- (void)_downloadEnded:(_GSWPEDownload *)d;
 - (void)deliverFrameFromShmBuffer:(struct wpe_fdo_shm_exported_buffer *)buf;
 - (void)handleScriptDialog:(WebKitScriptDialog *)dialog;
 - (void)installInitialSettingsFrom:(WKWebViewConfiguration *)config;
@@ -335,6 +354,7 @@ static void gswk_im_context_init(GSWKIMContext *im)
   gulong                    _signalDecidePolicy;
   gulong                    _signalPermissionRequest;
   GSWKIMContext            *_imContext;          /* owned */
+  NSMutableArray           *_downloads;          /* _GSWPEDownload, running */
 
   NSMutableDictionary      *_handlerSignalIds;   /* name -> NSNumber(gulong) */
 
@@ -546,13 +566,37 @@ static void gswk_im_context_init(GSWKIMContext *im)
   [_frameLock release];
   [_handlerSignalIds release];
   [_findQueue release];
+  [_downloads release];
   [_currentFrame release];
   [_customUserAgent release];
   [super dealloc];
 }
 
+- (void)_downloadStarted:(WebKitDownload *)download
+{
+  /* The session belongs to every view that shares the data store. */
+  if (_view == NULL || webkit_download_get_web_view(download) != _view) return;
+  if (_downloads == nil) _downloads = [[NSMutableArray alloc] init];
+  _GSWPEDownload *d = [[[_GSWPEDownload alloc] initWithDownload:download
+                                                        backend:self] autorelease];
+  [_downloads addObject:d];
+  id <GSWebKitBackendHost> host = [self host];
+  if ([host respondsToSelector:@selector(backend:didStartDownload:)]) {
+    [host backend:self didStartDownload:[d publicDownload]];
+  }
+}
+
+- (void)_downloadEnded:(_GSWPEDownload *)d
+{
+  [_downloads removeObjectIdenticalTo:d];
+}
+
 - (void)shutdown
 {
+  NSArray *downloads = [NSArray arrayWithArray:_downloads];
+  [_downloads removeAllObjects];
+  [downloads makeObjectsPerformSelector:@selector(abandon)];
+
   if (_view != NULL && _findSidFound != 0) {
     WebKitFindController *fc = webkit_web_view_get_find_controller(_view);
     if (fc != NULL) {
@@ -1380,15 +1424,62 @@ GSWPE_NavigationType(WebKitNavigationType t)
   }
 }
 
+/* A block that gives the host's answer (a WKNavigationActionPolicy or
+ * WKNavigationResponsePolicy: the values are the same) to a decision.
+ * The first answer wins.  Autoreleased; holds a ref on the decision. */
+static void (^GSWPE_Decider(WebKitPolicyDecision *decision))(NSInteger)
+{
+  g_object_ref(decision);
+  __block BOOL decided = NO;
+  return [[^(NSInteger policy) {
+    if (decided) return;
+    decided = YES;
+    if (policy == WKNavigationActionPolicyAllow) {
+      webkit_policy_decision_use(decision);
+    } else if (policy == WKNavigationActionPolicyDownload) {
+      webkit_policy_decision_download(decision);
+    } else {
+      webkit_policy_decision_ignore(decision);
+    }
+    g_object_unref(decision);
+  } copy] autorelease];
+}
+
+static gboolean
+GSWPE_DecideResponse(GSWebKitWPE *self, WebKitPolicyDecision *decision)
+{
+  id <GSWebKitBackendHost> host = [self host];
+  if (host == nil
+      || ![host respondsToSelector:@selector(backendWantsResponsePolicy:)]
+      || ![host backendWantsResponsePolicy:self]) {
+    return FALSE;
+  }
+  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+  WebKitResponsePolicyDecision *rd = WEBKIT_RESPONSE_POLICY_DECISION(decision);
+  NSURLResponse *response =
+      [GSWPE_CopyResponse(webkit_response_policy_decision_get_response(rd)) autorelease];
+  [host backend:self
+      decidePolicyForResponse:response
+                    mainFrame:webkit_response_policy_decision_is_main_frame_main_resource(rd)
+              canShowMIMEType:webkit_response_policy_decision_is_mime_type_supported(rd)
+                     decision:GSWPE_Decider(decision)];
+  [pool release];
+  return TRUE;
+}
+
 /* decide-policy: navigation and new-window actions go to the host's
- * policy (WKNavigationDelegate -decidePolicyForNavigationAction:);
- * responses keep WebKit's default.  The decision is held (ref'd) until
+ * policy (WKNavigationDelegate -decidePolicyForNavigationAction:), and
+ * responses to its -decidePolicyForNavigationResponse:.  Without those
+ * methods WebKit's default stands.  The decision is held (ref'd) until
  * the host decides, which may be later. */
 static gboolean
 GSWPE_OnDecidePolicy(WebKitWebView *view, WebKitPolicyDecision *decision,
                      WebKitPolicyDecisionType type, gpointer ud)
 {
   (void)view;
+  if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
+    return GSWPE_DecideResponse((GSWebKitWPE *)ud, decision);
+  }
   if (type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION
       && type != WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
     return FALSE;
@@ -1414,22 +1505,11 @@ GSWPE_OnDecidePolicy(WebKitWebView *view, WebKitPolicyDecision *decision,
       ? GSWPE_NavigationType(webkit_navigation_action_get_navigation_type(action))
       : WKNavigationTypeOther;
 
-  g_object_ref(decision);
-  __block BOOL decided = NO;
   [host backend:self
       decidePolicyForNavigationToURL:url
                       navigationType:navType
                          isNewWindow:(type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION)
-                            decision:^(BOOL allow) {
-    if (decided) return;   /* the first answer wins */
-    decided = YES;
-    if (allow) {
-      webkit_policy_decision_use(decision);
-    } else {
-      webkit_policy_decision_ignore(decision);
-    }
-    g_object_unref(decision);
-  }];
+                            decision:GSWPE_Decider(decision)];
   [pool release];
   return TRUE;
 }
@@ -1577,157 +1657,216 @@ GSWPE_OnMouseTargetChanged(WebKitWebView *view, WebKitHitTestResult *hit,
 /* ------------------------------------------------------------------ */
 #pragma mark Download bridge
 
-/* The user_data pointer we attach to each WebKitDownload's signal
- * closures.  Carries the backend back-pointer and the cached
- * destination URL (NSURL strong reference; explicitly released on
- * finish/fail). */
-struct GSWPE_DownloadCtx {
-  GSWebKitWPE *backend;
-  NSURL       *destination;       /* retained */
-};
-
-static void GSWPE_DownloadCtxFree(gpointer data, GClosure *closure)
+static NSURLResponse *
+GSWPE_CopyResponse(WebKitURIResponse *r)
 {
-  (void)closure;
-  struct GSWPE_DownloadCtx *c = data;
-  if (c == NULL) return;
-  [c->destination release];
-  g_free(c);
+  const gchar *uri = (r != NULL) ? webkit_uri_response_get_uri(r) : NULL;
+  const gchar *mime = (r != NULL) ? webkit_uri_response_get_mime_type(r) : NULL;
+  guint64 length = (r != NULL) ? webkit_uri_response_get_content_length(r) : 0;
+  NSString *u = (uri != NULL) ? [NSString stringWithUTF8String:uri] : nil;
+  return [[NSURLResponse alloc]
+              initWithURL:(u != nil) ? [NSURL URLWithString:u] : nil
+                 MIMEType:(mime != NULL) ? [NSString stringWithUTF8String:mime] : nil
+    expectedContentLength:(length > 0) ? (NSInteger)length : -1
+         textEncodingName:nil];
 }
 
 static void
 GSWPE_OnDownloadStarted(GObject *source, WebKitDownload *download, gpointer ud)
 {
   (void)source;
-  GSWebKitWPE *self = (GSWebKitWPE *)ud;
-
-  /* Hook the per-download signals.  Each gets its own context so we
-   * can stash the chosen destination for the finished/failed
-   * callbacks. */
-  struct GSWPE_DownloadCtx *c = g_new0(struct GSWPE_DownloadCtx, 1);
-  c->backend = self;
-  g_signal_connect_data(download, "decide-destination",
-                        G_CALLBACK(GSWPE_OnDownloadDecideDestination),
-                        c, GSWPE_DownloadCtxFree, (GConnectFlags)0);
-  g_signal_connect(download, "finished",
-                   G_CALLBACK(GSWPE_OnDownloadFinished), self);
-  g_signal_connect(download, "failed",
-                   G_CALLBACK(GSWPE_OnDownloadFailed), self);
+  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+  [(GSWebKitWPE *)ud _downloadStarted:download];
+  [pool release];
 }
 
+/* For the rest, ud is the _GSWPEDownload, which disconnects the signals
+ * before it goes. */
 static gboolean
 GSWPE_OnDownloadDecideDestination(WebKitDownload *download,
-                                  const gchar *suggested,
-                                  gpointer ud)
+                                  const gchar *suggested, gpointer ud)
 {
-  struct GSWPE_DownloadCtx *c = ud;
-  if (c == NULL) return FALSE;
+  (void)download;
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-
-  WebKitURIResponse *uri_resp = webkit_download_get_response(download);
-  NSString *mime = nil;
-  if (uri_resp != NULL) {
-    const gchar *m = webkit_uri_response_get_mime_type(uri_resp);
-    if (m) mime = [NSString stringWithUTF8String:m];
-  }
-  NSURLResponse *response =
-      [[[NSURLResponse alloc] initWithURL:nil
-                                  MIMEType:mime
-                     expectedContentLength:-1
-                          textEncodingName:nil] autorelease];
-  NSString *name = (suggested != NULL)
-      ? [NSString stringWithUTF8String:suggested]
-      : @"download";
-
-  id <GSWebKitBackendHost> host = [c->backend host];
-
-  /* The destination decision is synchronous from WebKit's point of
-   * view (we must call set_destination before returning).  We block
-   * the GMain loop until the host's NSSavePanel returns by running an
-   * inner NSRunLoop spin.  This is the same pattern Cocoa uses for
-   * modal panels driven from a non-main thread... except we ARE on
-   * the main thread, so we just run the panel inline. */
-  __block NSURL *chosen = nil;
-  __block BOOL responded = NO;
-  if ([host respondsToSelector:
-          @selector(backend:didStartDownloadOfFilename:response:completion:)]) {
-    [host backend:c->backend
-        didStartDownloadOfFilename:name
-                          response:response
-                        completion:^(NSURL *dest) {
-      chosen = [dest retain];
-      responded = YES;
-    }];
-    /* The NSSavePanel runs modal so by here responded should be YES.
-     * If it isn't (delegate-async style), fall through to cancel. */
-  }
-  if (!responded || chosen == nil) {
-    webkit_download_cancel(download);
-    [pool release];
-    return TRUE;
-  }
-  c->destination = chosen;  /* take ownership */
-  NSString *fileURI = [NSString stringWithFormat:@"file://%@", [chosen path]];
-  webkit_download_set_destination(download, [fileURI UTF8String]);
+  [[[(_GSWPEDownload *)ud retain] autorelease] decideDestination:suggested];
   [pool release];
-  return TRUE;
+  return TRUE;   /* the destination is set now or later */
 }
 
 static void
-GSWPE_OnDownloadFinished(WebKitDownload *download, gpointer ud)
+GSWPE_OnDownloadReceivedData(WebKitDownload *download, guint64 length, gpointer ud)
 {
-  GSWebKitWPE *self = (GSWebKitWPE *)ud;
+  (void)download; (void)length;
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-  const gchar *dest = webkit_download_get_destination(download);
-  NSURL *destURL = nil;
-  if (dest != NULL) {
-    NSString *path = [NSString stringWithUTF8String:dest];
-    if ([path hasPrefix:@"file://"]) {
-      path = [path substringFromIndex:7];
-    }
-    destURL = [NSURL fileURLWithPath:path];
-  }
-  id <GSWebKitBackendHost> host = [self host];
-  if ([host respondsToSelector:@selector(backend:didFinishDownloadToURL:)]) {
-    [host backend:self didFinishDownloadToURL:destURL];
-  }
+  [[[(_GSWPEDownload *)ud retain] autorelease] receivedData];
   [pool release];
 }
 
 static void
 GSWPE_OnDownloadFailed(WebKitDownload *download, GError *err, gpointer ud)
 {
-  GSWebKitWPE *self = (GSWebKitWPE *)ud;
+  (void)download;
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-  NSString *desc = (err && err->message) ? [NSString stringWithUTF8String:err->message]
-                                          : @"Download failed";
-  NSError *nserr = [NSError errorWithDomain:WKErrorDomain
-                                       code:WKErrorUnknown
-                                   userInfo:[NSDictionary dictionaryWithObject:desc
-                                                                        forKey:NSLocalizedDescriptionKey]];
-  const gchar *dest = webkit_download_get_destination(download);
-  NSURL *destURL = nil;
-  if (dest != NULL) {
-    NSString *path = [NSString stringWithUTF8String:dest];
-    if ([path hasPrefix:@"file://"]) path = [path substringFromIndex:7];
-    destURL = [NSURL fileURLWithPath:path];
-  }
-  id <GSWebKitBackendHost> host = [self host];
-  if ([host respondsToSelector:@selector(backend:didFailDownloadWithError:destination:)]) {
-    [host backend:self didFailDownloadWithError:nserr destination:destURL];
-  }
+  [[[(_GSWPEDownload *)ud retain] autorelease] failed:err];
   [pool release];
 }
 
-void GSWebKitWPE_CancelDownload(id engineHandle)
+static void
+GSWPE_OnDownloadFinished(WebKitDownload *download, gpointer ud)
 {
-  /* Stub for WKDownload's -cancel: — the public WKDownload API hands
-   * us an engine handle wrapping the WebKitDownload*.  v1 doesn't
-   * carry the original WebKitDownload through to the public side, so
-   * this is a no-op.  Cancel of an in-flight download isn't yet wired
-   * end-to-end; documented as a v1 follow-up. */
-  (void)engineHandle;
+  (void)download;
+  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+  [[[(_GSWPEDownload *)ud retain] autorelease] finished];
+  [pool release];
 }
+
+@implementation _GSWPEDownload
+
+- (instancetype)initWithDownload:(WebKitDownload *)download backend:(GSWebKitWPE *)backend
+{
+  self = [super init];
+  if (self != nil) {
+    _download = g_object_ref(download);
+    _backend = backend;
+    WebKitURIRequest *req = webkit_download_get_request(download);
+    const gchar *uri = (req != NULL) ? webkit_uri_request_get_uri(req) : NULL;
+    NSString *u = (uri != NULL) ? [NSString stringWithUTF8String:uri] : nil;
+    NSURL *url = (u != nil) ? [NSURL URLWithString:u] : nil;
+    _public = [[WKDownload alloc]
+        _initWithEngineHandle:self
+                      request:(url != nil) ? [NSURLRequest requestWithURL:url] : nil
+                      webView:(WKWebView *)[backend host]];
+    g_signal_connect(download, "decide-destination",
+                     G_CALLBACK(GSWPE_OnDownloadDecideDestination), self);
+    g_signal_connect(download, "received-data",
+                     G_CALLBACK(GSWPE_OnDownloadReceivedData), self);
+    g_signal_connect(download, "failed", G_CALLBACK(GSWPE_OnDownloadFailed), self);
+    g_signal_connect(download, "finished", G_CALLBACK(GSWPE_OnDownloadFinished), self);
+  }
+  return self;
+}
+
+- (WKDownload *)publicDownload
+{
+  return _public;
+}
+
+/* Lets go of the engine's download and the app's.  Ends the retain cycle
+ * between self and _public. */
+- (void)_end
+{
+  if (_download == NULL) return;
+  [[self retain] autorelease];
+  WebKitDownload *download = _download;
+  _download = NULL;
+  g_signal_handlers_disconnect_by_data(download, self);
+  g_object_unref(download);
+  GSWebKitWPE *backend = _backend;
+  _backend = nil;
+  [_public _detach];
+  [_public autorelease];
+  _public = nil;
+  [backend _downloadEnded:self];
+}
+
+- (void)_runCancelBlocks
+{
+  NSArray *blocks = [_cancelBlocks autorelease];
+  _cancelBlocks = nil;
+  for (void (^block)(void) in blocks) block();
+}
+
+/* The view is closing. */
+- (void)abandon
+{
+  if (_download == NULL) return;
+  [[self retain] autorelease];
+  WebKitDownload *download = g_object_ref(_download);
+  [self _end];
+  webkit_download_cancel(download);
+  g_object_unref(download);
+  [self _runCancelBlocks];
+}
+
+- (void)cancelWithCompletion:(void (^)(void))completion
+{
+  if (_download == NULL) {
+    completion();
+    return;
+  }
+  if (_cancelBlocks == nil) _cancelBlocks = [[NSMutableArray alloc] init];
+  [_cancelBlocks addObject:[[completion copy] autorelease]];
+  if (_cancelled) return;
+  _cancelled = YES;
+  webkit_download_cancel(_download);   /* then "failed" and "finished" */
+}
+
+- (void)decideDestination:(const gchar *)suggested
+{
+  NSString *name = (suggested != NULL) ? [NSString stringWithUTF8String:suggested] : nil;
+  NSURLResponse *response =
+      [GSWPE_CopyResponse(webkit_download_get_response(_download)) autorelease];
+  __block BOOL decided = NO;
+  /* A save panel runs the run loop, so the download can end meanwhile. */
+  WKDownload *pub = [[_public retain] autorelease];
+  [pub _decideDestinationUsingResponse:response
+                         suggestedFilename:name ?: @"download"
+                                completion:^(NSURL *destination, BOOL overwrite) {
+    if (decided) return;
+    decided = YES;
+    if (_download == NULL || _cancelled) return;
+    if (![destination isFileURL]) {
+      [self cancelWithCompletion:^{}];
+      return;
+    }
+    webkit_download_set_allow_overwrite(_download, overwrite);
+    webkit_download_set_destination(_download,
+                                    [[destination path] fileSystemRepresentation]);
+  }];
+}
+
+- (void)receivedData
+{
+  WebKitURIResponse *r = webkit_download_get_response(_download);
+  guint64 total = (r != NULL) ? webkit_uri_response_get_content_length(r) : 0;
+  [_public _setProgressCompletedUnitCount:
+               (int64_t)webkit_download_get_received_data_length(_download)
+                                    total:(total > 0) ? (int64_t)total : -1];
+}
+
+- (void)failed:(GError *)err
+{
+  NSString *desc = (err != NULL && err->message != NULL)
+      ? [NSString stringWithUTF8String:err->message] : @"Download failed";
+  [_error release];
+  _error = [[NSError errorWithDomain:WKErrorDomain
+                                code:WKErrorUnknown
+                            userInfo:[NSDictionary dictionaryWithObject:desc
+                                          forKey:NSLocalizedDescriptionKey]] retain];
+}
+
+/* Follows "failed", too. */
+- (void)finished
+{
+  WKDownload *pub = [[_public retain] autorelease];
+  [self _end];
+  if (_cancelled) {
+    [self _runCancelBlocks];
+  } else if (_error != nil) {
+    [pub _didFailWithError:_error];
+  } else {
+    [pub _didFinish];
+  }
+}
+
+- (void)dealloc
+{
+  [_error release];
+  [_cancelBlocks release];
+  [super dealloc];
+}
+
+@end
 
 
 static gboolean

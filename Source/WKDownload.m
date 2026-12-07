@@ -9,14 +9,11 @@
 
 @implementation WKDownload
 {
-  id <WKDownloadDelegate> _delegate;
+  id <WKDownloadDelegate> _delegate;        /* not retained */
   NSURLRequest *_originalRequest;
-  WKWebView    *_webView;
+  WKWebView    *_webView;                   /* not retained; cleared by -_detach */
   NSProgress   *_progress;
-  /* Opaque pointer back to the engine-side download handle.  Kept as
-   * id (NSValue-wrapped) so this header doesn't have to import
-   * <wpe/webkit.h>.  See WKDownloadInternal category. */
-  id            _engineHandle;
+  id <GSWebKitEngineDownload> _engineHandle;   /* nil once the engine is done */
 }
 
 @synthesize delegate = _delegate;
@@ -24,7 +21,7 @@
 @synthesize webView = _webView;
 @synthesize progress = _progress;
 
-- (instancetype)_initWithEngineHandle:(id)handle
+- (instancetype)_initWithEngineHandle:(id <GSWebKitEngineDownload>)handle
                               request:(NSURLRequest *)request
                               webView:(WKWebView *)webView
 {
@@ -39,29 +36,62 @@
   return self;
 }
 
-- (id)_engineHandle
-{
-  return _engineHandle;
-}
-
 - (void)_setProgressCompletedUnitCount:(int64_t)bytes total:(int64_t)total
 {
   [_progress setTotalUnitCount:total];
   [_progress setCompletedUnitCount:bytes];
 }
 
+- (void)_decideDestinationUsingResponse:(NSURLResponse *)response
+                      suggestedFilename:(NSString *)name
+                             completion:(void (^)(NSURL *, BOOL))completion
+{
+  if (_delegate == nil) {
+    /* The panel has already asked about replacing an existing file. */
+    completion([[[_webView retain] autorelease] _runSavePanelForFilename:name], YES);
+    return;
+  }
+  [_delegate download:self
+      decideDestinationUsingResponse:response
+                   suggestedFilename:name
+                   completionHandler:^(NSURL *destination) {
+    completion(destination, NO);
+  }];
+}
+
+- (void)_didFinish
+{
+  if ([_delegate respondsToSelector:@selector(downloadDidFinish:)]) {
+    [_delegate downloadDidFinish:self];
+  }
+}
+
+- (void)_didFailWithError:(NSError *)error
+{
+  if (_delegate == nil) {
+    NSLog(@"WKWebView: download failed: %@", [error localizedDescription]);
+  } else if ([_delegate respondsToSelector:
+                 @selector(download:didFailWithError:resumeData:)]) {
+    [_delegate download:self didFailWithError:error resumeData:nil];
+  }
+}
+
+- (void)_detach
+{
+  _webView = nil;
+  [_engineHandle autorelease];
+  _engineHandle = nil;
+}
+
 - (void)cancel:(void (^)(NSData *resumeData))completionHandler
 {
-  /* WPE WebKit's download cancel is fire-and-forget; there's no
-   * resume-data concept in libwpewebkit currently.  Honour the API by
-   * invoking the completion handler with nil. */
-  if (_engineHandle != nil) {
-    extern void GSWebKitWPE_CancelDownload(id engineHandle);
-    GSWebKitWPE_CancelDownload(_engineHandle);
+  if (_engineHandle == nil) {
+    if (completionHandler != NULL) completionHandler(nil);
+    return;
   }
-  if (completionHandler != NULL) {
-    completionHandler(nil);
-  }
+  [_engineHandle cancelWithCompletion:^{
+    if (completionHandler != NULL) completionHandler(nil);
+  }];
 }
 
 - (void)dealloc

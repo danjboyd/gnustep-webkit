@@ -68,6 +68,31 @@
                   navigationType:(WKNavigationType)navigationType
                      sourceFrame:(WKFrameInfo *)source
                      targetFrame:(WKFrameInfo *)target;
+- (void)_setShouldPerformDownload:(BOOL)flag;
+@end
+
+#import <WebKit/WKDownload.h>
+
+/* The engine's side of a WKDownload. */
+@protocol GSWebKitEngineDownload <NSObject>
+/* Cancels; completion runs once the download has stopped. */
+- (void)cancelWithCompletion:(void (^)(void))completion;
+@end
+
+/* The engine tells a WKDownload what happened; the WKDownload tells its
+ * delegate. */
+@interface WKDownload ()
+- (instancetype)_initWithEngineHandle:(id <GSWebKitEngineDownload>)handle
+                              request:(NSURLRequest *)request
+                              webView:(WKWebView *)webView;
+- (void)_decideDestinationUsingResponse:(NSURLResponse *)response
+                      suggestedFilename:(NSString *)name
+                             completion:(void (^)(NSURL *destination, BOOL overwrite))completion;
+- (void)_setProgressCompletedUnitCount:(int64_t)bytes total:(int64_t)total;
+- (void)_didFinish;
+- (void)_didFailWithError:(NSError *)error;
+/* Nothing more will be heard from the engine. */
+- (void)_detach;
 @end
 
 @interface WKNavigationResponse ()
@@ -123,6 +148,8 @@ extern void _GSWKSchemeReg_Free(void *p);
 #import <WebKit/WKWebView.h>
 @interface WKWebView (GSWebKitInternal)
 - (void)_userContentRuleListsDidChange:(WKUserContentController *)controller;
+/* Asks the user where to save a download; nil if they cancel. */
+- (NSURL *)_runSavePanelForFilename:(NSString *)name;
 @end
 
 @class WKContentRuleList;
