@@ -733,6 +733,95 @@ HTML
 }
 
 # =====================================================================
+test_save_panel() {
+  echo "[test_save_panel]"
+  # A download nobody handles asks where to save, with its name filled in.
+  cat > "$TMP/spserver.py" <<'PYEOF'
+import http.server, sys
+NAMES = {"/named": 'attachment; filename="note.txt"',
+         "/path": 'attachment; filename="../../up.txt"',
+         "/unnamed/": "attachment",
+         "/file.txt": "attachment",
+         "/utf8": "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9%201.txt"}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        page = self.path.startswith("/page")
+        body = b"<title>" + self.path.encode() + b"</title>" if page else b"harmless text\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html" if page else "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        if self.path in NAMES: self.send_header("Content-Disposition", NAMES[self.path])
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_port))
+s.serve_forever()
+PYEOF
+  rm -f "$TMP/spport"
+  python3 "$TMP/spserver.py" "$TMP/spport" &
+  local server=$! i=0 before
+  while [ ! -s "$TMP/spport" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  local base="http://127.0.0.1:$(cat "$TMP/spport")" dir="$TMP/saved"
+  mkdir -p "$dir"
+  if ! WKDEMO_SAVE_PANEL=1 setup_demo savepanel; then
+    kill $server; FAIL=$((FAIL+1)); return
+  fi
+  # What the save panel shows, once it's up.
+  panel() {
+    local n=0 out=""
+    while [ $n -lt 30 ]; do
+      before=$(grep -c '^WKDEMO_PANEL:' "$TEST_LOG")
+      send_cmd "PANEL"
+      sleep 0.2
+      out=$(grep '^WKDEMO_PANEL:' "$TEST_LOG" | tail -n +$((before+1)) | tail -n 1)
+      case "$out" in ""|*" none") ;; *) break;; esac
+      n=$((n+1))
+    done
+    echo "${out#WKDEMO_PANEL: }"
+  }
+  panel_gone() { before=$(grep -c '^WKDEMO_PANEL:' "$TEST_LOG"); send_cmd "PANEL"; sleep 0.5; grep '^WKDEMO_PANEL:' "$TEST_LOG" | tail -n +$((before+1)) | tail -n 1; }
+  saved() { local n=0; while [ ! -s "$dir/$1" ] && [ $n -lt 30 ]; do sleep 0.1; n=$((n+1)); done; cat "$dir/$1" 2>/dev/null; }
+
+  send_cmd "GOTO $base/page1"; wait_for "WKDEMO_LOADED: $base/page1" 10
+  send_cmd "GOTO $base/named"
+  assert_eq "the panel has the attachment's name, and OK is on" "$(panel)" "note.txt ok=1"
+  send_cmd "PANEL_CANCEL"; sleep 0.5
+  assert_eq "Cancel closes it" "$(panel_gone)" "WKDEMO_PANEL: none"
+  assert_eq "and leaves the page, still working" "$(eval_js "document.title + (6*7)")" "string /page142"
+
+  send_cmd "GOTO $base/named"
+  assert_eq "asked again, the name is there again" "$(panel)" "note.txt ok=1"
+  send_cmd "PANEL_OK $dir"
+  assert_eq "OK saves it under that name" "$(saved note.txt)" "harmless text"
+
+  send_cmd "GOTO $base/file.txt"
+  assert_eq "no name given: the address's" "$(panel)" "file.txt ok=1"
+  send_cmd "PANEL_OK $dir"
+  assert_eq "which saves too" "$(saved file.txt)" "harmless text"
+
+  send_cmd "GOTO $base/unnamed/"
+  local name=$(panel)
+  assert_match "no name at all: a fallback" "$name" '^[^ /]+ ok=1$'
+  echo "  (the fallback is ${name% ok=1})"
+  send_cmd "PANEL_CANCEL"; sleep 0.5
+
+  send_cmd "GOTO $base/path"
+  assert_match "a name with directories loses them" "$(panel)" '^[^/]*up\.txt ok=1$'
+  send_cmd "PANEL_CANCEL"; sleep 0.5
+
+  send_cmd "GOTO $base/utf8"
+  assert_eq "a name with accents and a space" "$(panel)" "résumé 1.txt ok=1"
+  send_cmd "PANEL_OK $dir"
+  assert_eq "saves under it" "$(saved 'résumé 1.txt')" "harmless text"
+
+  send_cmd "GOTO $base/page2"; wait_for "WKDEMO_LOADED: $base/page2" 10
+  assert_eq "ordinary pages still load" "$(eval_js "document.title")" "string /page2"
+  assert_eq "only the accepted files were saved" "$(ls "$dir" | wc -l)" "3"
+  teardown_demo
+  kill $server 2>/dev/null; wait $server 2>/dev/null
+}
+
 test_downloads() {
   echo "[test_downloads]"
   # Real downloads from a local server, which sends slow-* files at
@@ -1281,7 +1370,7 @@ test_frame_orientation() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads save_panel \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \

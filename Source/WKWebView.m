@@ -1513,8 +1513,15 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
 - (NSURL *)_runSavePanelForFilename:(NSString *)name
 {
   NSSavePanel *panel = [NSSavePanel savePanel];
-  [panel setNameFieldStringValue:name ?: @"download"];
-  return ([panel runModal] == NSOKButton) ? [panel URL] : nil;
+  /* The server suggests the name: use no directories from it. */
+  name = [name lastPathComponent];
+  if ([name length] == 0 || [name isEqualToString:@"/"]
+      || [name isEqualToString:@"."] || [name isEqualToString:@".."]) {
+    name = @"download";
+  }
+  /* Not -runModal: in GNUstep it clears the name field. */
+  return ([panel runModalForDirectory:[panel directory] file:name] == NSOKButton)
+      ? [panel URL] : nil;
 }
 
 - (void)backendDidStartProvisionalNavigation:(GSWebKitBackend *)backend

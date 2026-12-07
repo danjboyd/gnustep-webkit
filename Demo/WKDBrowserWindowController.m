@@ -80,6 +80,9 @@
    *   KEYCHARS <text>            -> one key event with several characters
    *   DOWNLOAD_PROGRESS, DOWNLOAD_CANCEL
    *                              -> the latest download (WKDEMO_DOWNLOAD_*)
+   *   PANEL                      -> "WKDEMO_PANEL: <name> ok=<OK enabled>",
+   *                                 or "none" with no save panel up
+   *   PANEL_OK <directory>, PANEL_CANCEL
    *   CLOSE                      -> close the window (the last one quits)
    *   QUIT
    */
@@ -91,7 +94,7 @@
            selector:@selector(_stdinDataAvailable:)
                name:NSFileHandleReadCompletionNotification
              object:_stdinHandle];
-    [_stdinHandle readInBackgroundAndNotify];
+    [self _readStdin];
     fprintf(stderr, "WKDEMO_READY\n");
     fflush(stderr);
   }
@@ -119,7 +122,14 @@
     if ([cmd length] == 0) continue;
     [self _handleTestCommand:cmd];
   }
-  [_stdinHandle readInBackgroundAndNotify];
+  [self _readStdin];
+}
+
+/* Commands are read while a panel is up, too. */
+- (void)_readStdin
+{
+  [_stdinHandle readInBackgroundAndNotifyForModes:
+      [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode, nil]];
 }
 
 - (void)_handleTestCommand:(NSString *)cmd
@@ -281,6 +291,32 @@
       fprintf(stderr, "WKDEMO_DOWNLOAD_CANCELLED\n");
       fflush(stderr);
     }];
+  } else if ([cmd hasPrefix:@"PANEL"]) {
+    NSSavePanel *panel = (NSSavePanel *)[NSApp modalWindow];
+    if (![panel isKindOfClass:[NSSavePanel class]]) {
+      fprintf(stderr, "WKDEMO_PANEL: none\n");
+    } else if ([cmd isEqualToString:@"PANEL_CANCEL"]) {
+      [panel cancel:nil];
+    } else if ([cmd hasPrefix:@"PANEL_OK "]) {
+      [panel setDirectory:[cmd substringFromIndex:9]];
+      [[panel defaultButtonCell] performClick:nil];
+    } else {
+      fprintf(stderr, "WKDEMO_PANEL: %s ok=%d\n", [[panel nameFieldStringValue] UTF8String],
+              [[panel defaultButtonCell] isEnabled] ? 1 : 0);
+    }
+    /* A modal loop notices it has been stopped at its next event, which
+     * a click would have been. */
+    [NSApp postEvent:[NSEvent otherEventWithType:NSApplicationDefined
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:0
+                                    windowNumber:[[self window] windowNumber]
+                                         context:nil
+                                         subtype:0
+                                           data1:0
+                                           data2:0]
+             atStart:NO];
+    fflush(stderr);
   } else if ([cmd isEqualToString:@"CLOSE"]) {
     [[self window] performClose:nil];
   } else if ([cmd isEqualToString:@"QUIT"]) {
@@ -844,10 +880,11 @@ static NSString *WKDHex(NSBitmapImageRep *rep, NSInteger x, NSInteger y)
 
 /* With no delegate set, a download asks where to save.  Test mode saves
  * in $WKDEMO_DOWNLOAD_DIR instead and logs what happens: a moment later
- * for a name starting "later", and not at all for "refuse". */
+ * for a name starting "later", and not at all for "refuse".  With
+ * WKDEMO_SAVE_PANEL set, it asks like any other. */
 - (void)_startedDownload:(WKDownload *)download from:(const char *)source
 {
-  if (!_testMode) return;
+  if (!_testMode || getenv("WKDEMO_SAVE_PANEL") != NULL) return;
   [_download release];
   _download = [download retain];
   [download setDelegate:self];

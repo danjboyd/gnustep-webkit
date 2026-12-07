@@ -59,6 +59,7 @@
 /* Test-only entry points exposed via WKDEMO_TEST_MODE commands. */
 - (void)_testCookieRoundTripTo:(NSString *)key value:(NSString *)value
                        domain:(NSString *)domain;
+- (void)_readStdin;
 - (void)_testReadCookies:(void (^)(NSString *result))block;
 - (void)_testSnapshotInto:(void (^)(NSString *result))block;
 
