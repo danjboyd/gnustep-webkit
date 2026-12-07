@@ -113,6 +113,7 @@ static int GSWK_TraceEvents(void)
   WKNavigationResponse *_downloadResponse;   /* answered Download; its download is about to start */
   BOOL _tabBackwards;    /* -_leavePageIfTabbedOut: */
   int _tabChecks;
+  NSUInteger _tabOperation;   /* which Tab; a late answer about an earlier one is ignored */
   uint64_t      _navigationCounter;
 
   /* Bitmask of buttons currently held.  WPE expects these bits ORed
@@ -293,6 +294,7 @@ static int GSWK_TraceEvents(void)
 
 - (BOOL)resignFirstResponder
 {
+  [self _forgetTab];
   [_backend setFocused:NO];
   return YES;
 }
@@ -818,12 +820,20 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
  * times, for a third of a second. */
 - (void)_leavePageIfTabbedOut:(BOOL)backwards
 {
-  [NSObject cancelPreviousPerformRequestsWithTarget:self
-                                           selector:@selector(_checkTabbedOut:)
-                                             object:nil];
+  [self _forgetTab];
   _tabBackwards = backwards;
   _tabChecks = 5;
   [self _checkTabbedOutSoon];
+}
+
+/* Stops checking after the last Tab, and ignores any answer to come. */
+- (void)_forgetTab
+{
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(_checkTabbedOut:)
+                                             object:nil];
+  _tabOperation++;
+  _tabChecks = 0;
 }
 
 - (void)_checkTabbedOutSoon
@@ -836,8 +846,11 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
   (void)unused;
   if (_tabChecks <= 0 || [[self window] firstResponder] != self) return;
   _tabChecks--;
+  NSUInteger operation = _tabOperation;
+  BOOL backwards = _tabBackwards;
   [self evaluateJavaScript:@"String(document.hasFocus())"
          completionHandler:^(id result, NSError *error) {
+    if (operation != _tabOperation) return;
     if (error != nil || [[self window] firstResponder] != self) return;
     if (![result isEqual:@"false"]) {
       [NSObject cancelPreviousPerformRequestsWithTarget:self
@@ -846,8 +859,8 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
       [self _checkTabbedOutSoon];
       return;
     }
-    _tabChecks = 0;
-    if (_tabBackwards) {
+    [self _forgetTab];
+    if (backwards) {
       [[self window] selectKeyViewPrecedingView:self];
     } else {
       [[self window] selectKeyViewFollowingView:self];
