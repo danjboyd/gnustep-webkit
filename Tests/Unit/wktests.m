@@ -41,7 +41,7 @@
     decidePolicyForNavigationToURL:(NSURL *)url
                     navigationType:(NSInteger)type
                        isNewWindow:(BOOL)isNewWindow
-                          decision:(void (^)(BOOL allow))decide;
+                          decision:(void (^)(NSInteger policy))decide;
 @end
 
 /* Stands in for a WKWebView using a WKUserContentController: counts
@@ -636,8 +636,8 @@ static void test_WKWebView_navigationPolicy(void)
   WKWebView *wv = [WKWebView alloc];   /* deliberately leaked: never initialised */
   NSURL *u = [NSURL URLWithString:@"https://example.org/a?b=1"];
   __block int answers = 0;
-  __block BOOL allowed = NO;
-  void (^decide)(BOOL) = ^(BOOL allow) { answers++; allowed = allow; };
+  __block NSInteger policy = -1;
+  void (^decide)(NSInteger) = ^(NSInteger p) { answers++; policy = p; };
 
   EXPECT([wv backendWantsNavigationPolicy:nil] == NO, "no delegate: engine is not asked");
   _TestNoPolicyDelegate *none = [[_TestNoPolicyDelegate new] autorelease];
@@ -658,7 +658,7 @@ static void test_WKWebView_navigationPolicy(void)
   EXPECT([[[d->asked request] URL] isEqual:u], "request.URL is the link");
   EXPECT([d->asked targetFrame] != nil && [[d->asked targetFrame] isMainFrame],
          "same-window navigation targets the main frame");
-  EXPECT(answers == 1 && allowed == NO, "Cancel cancels");
+  EXPECT(answers == 1 && policy == WKNavigationActionPolicyCancel, "Cancel cancels");
 
   d->answer = WKNavigationActionPolicyAllow;
   [wv backend:nil decidePolicyForNavigationToURL:u
@@ -666,13 +666,13 @@ static void test_WKWebView_navigationPolicy(void)
                   isNewWindow:YES decision:decide];
   EXPECT([d->asked navigationType] == WKNavigationTypeOther, "type Other");
   EXPECT([d->asked targetFrame] == nil, "new-window request has no target frame");
-  EXPECT(answers == 2 && allowed == YES, "Allow allows");
+  EXPECT(answers == 2 && policy == WKNavigationActionPolicyAllow, "Allow allows");
 
   d->answer = WKNavigationActionPolicyDownload;
   [wv backend:nil decidePolicyForNavigationToURL:u
                navigationType:WKNavigationTypeFormSubmitted
                   isNewWindow:NO decision:decide];
-  EXPECT(answers == 3 && allowed == NO, "Download (unsupported) does not navigate");
+  EXPECT(answers == 3 && policy == WKNavigationActionPolicyDownload, "Download downloads");
 
   [wv setNavigationDelegate:nil];
 }

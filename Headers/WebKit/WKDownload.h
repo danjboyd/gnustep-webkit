@@ -20,6 +20,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/* Closing the web view cancels its downloads, without telling their
+ * delegates. */
 @interface WKDownload : NSObject
 
 @property (nullable, nonatomic, weak) id <WKDownloadDelegate> delegate;
@@ -27,6 +29,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nullable, nonatomic, readonly, weak) WKWebView *webView;
 @property (nonatomic, readonly, strong) NSProgress *progress;
 
+/* Stops the download.  The delegate hears nothing more.  The handler is
+ * called once the download has stopped, with nil: WPE WebKit has no
+ * resume data. */
 - (void)cancel:(void (^ _Nullable)(NSData * _Nullable resumeData))completionHandler;
 
 @end

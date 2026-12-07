@@ -110,6 +110,7 @@ static int GSWK_TraceEvents(void)
   /* In-flight navigation token; returned from load... and threaded
    * through delegate callbacks. */
   WKNavigation *_currentNavigation;
+  WKNavigationResponse *_downloadResponse;   /* answered Download; its download is about to start */
   uint64_t      _navigationCounter;
 
   /* Bitmask of buttons currently held.  WPE expects these bits ORed
@@ -213,6 +214,7 @@ static int GSWK_TraceEvents(void)
   [_currentTitle release];
   [_customUserAgent release];
   [_currentNavigation release];
+  [_downloadResponse release];
   if (_hasTrackingTag) {
     [self removeTrackingRect:_trackingTag];
     _hasTrackingTag = NO;
@@ -1392,11 +1394,11 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
     decidePolicyForNavigationToURL:(NSURL *)url
                     navigationType:(NSInteger)type
                        isNewWindow:(BOOL)isNewWindow
-                          decision:(void (^)(BOOL allow))decide
+                          decision:(void (^)(NSInteger policy))decide
 {
   (void)backend;
   if (![self backendWantsNavigationPolicy:backend]) {
-    decide(YES);
+    decide(WKNavigationActionPolicyAllow);
     return;
   }
   NSURLRequest *request = [NSURLRequest requestWithURL:url];
@@ -1425,13 +1427,76 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
                                      navigationType:(WKNavigationType)type
                                         sourceFrame:source
                                         targetFrame:target] autorelease];
-  /* Allow goes ahead; Cancel and Download (not supported for actions
-   * yet) stop the navigation. */
   [_navigationDelegate webView:self
       decidePolicyForNavigationAction:action
                       decisionHandler:^(WKNavigationActionPolicy policy) {
-    decide(policy == WKNavigationActionPolicyAllow);
+    decide(policy);
   }];
+}
+
+- (BOOL)backendWantsResponsePolicy:(GSWebKitBackend *)backend
+{
+  (void)backend;
+  return [_navigationDelegate respondsToSelector:
+             @selector(webView:decidePolicyForNavigationResponse:decisionHandler:)];
+}
+
+- (void)backend:(GSWebKitBackend *)backend
+    decidePolicyForResponse:(NSURLResponse *)response
+                  mainFrame:(BOOL)mainFrame
+            canShowMIMEType:(BOOL)canShow
+                   decision:(void (^)(NSInteger policy))decide
+{
+  (void)backend;
+  WKNavigationResponse *nr =
+      [[[WKNavigationResponse alloc] _initWithResponse:response
+                                          forMainFrame:mainFrame
+                                       canShowMIMEType:canShow] autorelease];
+  [_navigationDelegate webView:self
+      decidePolicyForNavigationResponse:nr
+                        decisionHandler:^(WKNavigationResponsePolicy policy) {
+    if (policy == WKNavigationResponsePolicyDownload) {
+      /* The next download to start is this response's. */
+      [_downloadResponse release];
+      _downloadResponse = [nr retain];
+    }
+    decide(policy);
+  }];
+}
+
+- (void)backend:(GSWebKitBackend *)backend didStartDownload:(WKDownload *)download
+{
+  (void)backend;
+  WKNavigationResponse *response = [_downloadResponse autorelease];
+  _downloadResponse = nil;
+  if (response != nil) {
+    if ([_navigationDelegate respondsToSelector:
+            @selector(webView:navigationResponse:didBecomeDownload:)]) {
+      [_navigationDelegate webView:self
+                navigationResponse:response
+                 didBecomeDownload:download];
+    }
+    return;
+  }
+  if ([_navigationDelegate respondsToSelector:
+          @selector(webView:navigationAction:didBecomeDownload:)]) {
+    WKNavigationAction *action =
+        [[[WKNavigationAction alloc] _initWithRequest:[download originalRequest]
+                                       navigationType:WKNavigationTypeOther
+                                          sourceFrame:nil
+                                          targetFrame:nil] autorelease];
+    [action _setShouldPerformDownload:YES];
+    [_navigationDelegate webView:self
+                navigationAction:action
+               didBecomeDownload:download];
+  }
+}
+
+- (NSURL *)_runSavePanelForFilename:(NSString *)name
+{
+  NSSavePanel *panel = [NSSavePanel savePanel];
+  [panel setNameFieldStringValue:name ?: @"download"];
+  return ([panel runModal] == NSOKButton) ? [panel URL] : nil;
 }
 
 - (void)backendDidStartProvisionalNavigation:(GSWebKitBackend *)backend
@@ -1722,36 +1787,6 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
   if (completion) {
     completion((r == NSAlertFirstButtonReturn) ? [field stringValue] : nil);
   }
-}
-
-- (void)backend:(GSWebKitBackend *)backend
-    didStartDownloadOfFilename:(NSString *)suggestedFilename
-                       response:(NSURLResponse *)response
-                     completion:(void (^)(NSURL *destinationURL))completion
-{
-  (void)backend; (void)response;
-  NSSavePanel *panel = [NSSavePanel savePanel];
-  [panel setNameFieldStringValue:suggestedFilename ?: @"download"];
-  NSInteger result = [panel runModal];
-  if (result == NSOKButton) {
-    completion([panel URL]);
-  } else {
-    completion(nil);
-  }
-}
-
-- (void)backend:(GSWebKitBackend *)backend
-    didFinishDownloadToURL:(NSURL *)destinationURL
-{
-  (void)backend; (void)destinationURL;
-}
-
-- (void)backend:(GSWebKitBackend *)backend
-    didFailDownloadWithError:(NSError *)error
-                  destination:(NSURL *)destinationURL
-{
-  (void)backend; (void)destinationURL;
-  NSLog(@"WKWebView: download failed: %@", [error localizedDescription]);
 }
 
 - (void)backend:(GSWebKitBackend *)backend

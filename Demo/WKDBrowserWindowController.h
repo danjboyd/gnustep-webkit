@@ -15,7 +15,7 @@
 #import <WebKit/WebKit.h>
 
 @interface WKDBrowserWindowController : NSWindowController
-    <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+    <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate>
 {
   WKWebView          *_webView;
   NSTextField        *_addressField;
@@ -29,6 +29,7 @@
   NSTextField        *_statusField;
   NSFileHandle       *_stdinHandle;     /* only used in test mode */
   BOOL                _testMode;
+  WKDownload         *_download;        /* only used in test mode: the latest */
 
   /* Find bar (hidden by default; Cmd/Ctrl+F shows it). */
   NSView             *_findBar;

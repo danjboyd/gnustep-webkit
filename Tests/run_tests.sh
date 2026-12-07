@@ -733,6 +733,102 @@ HTML
 }
 
 # =====================================================================
+test_downloads() {
+  echo "[test_downloads]"
+  # Real downloads from a local server, which sends slow-* files at
+  # about 100 KB/s (1 MB in all).
+  cat > "$TMP/dlserver.py" <<'PYEOF'
+import http.server, sys, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        if self.path == "/page":
+            body = b"<a id=a href='/link%20%C3%A9.txt' download>x</a>"
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        slow = "slow" in self.path
+        n = 1000000 if slow else 1000
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(n))
+        self.end_headers()
+        try:
+            for i in range(0, n, 10000):
+                self.wfile.write(b"x" * min(10000, n - i))
+                if slow: time.sleep(0.1)
+        except OSError:
+            pass
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_port))
+s.serve_forever()
+PYEOF
+  rm -f "$TMP/dlport"
+  python3 "$TMP/dlserver.py" "$TMP/dlport" &
+  local server=$! i=0
+  while [ ! -s "$TMP/dlport" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  local base="http://127.0.0.1:$(cat "$TMP/dlport")" dir="$TMP/downloads"
+  mkdir -p "$dir"
+  if ! WKDEMO_DOWNLOAD_DIR="$dir" NSZombieEnabled=YES setup_demo downloads; then
+    kill $server; FAIL=$((FAIL+1)); return
+  fi
+  size() { stat -c %s "$dir/$1" 2>/dev/null || echo none; }
+  send_cmd "GOTO $base/small.bin"
+  wait_for "WKDEMO_DOWNLOAD_FINISHED: 1000" 10
+  assert_match "a response becomes a download" "$(grep DOWNLOAD_STARTED "$TEST_LOG")" "response $base/small.bin"
+  assert_eq "it starts once" "$(grep -c DOWNLOAD_STARTED "$TEST_LOG")" "1"
+  assert_match "the delegate is told its name and length" "$(grep DOWNLOAD_NAME "$TEST_LOG")" "small.bin length=1000"
+  assert_eq "the file is saved" "$(size small.bin)" "1000"
+
+  send_cmd "GOTO $base/small.bin?again"
+  wait_for "WKDEMO_DOWNLOAD_FAILED" 10
+  assert_match "an existing file is not replaced" "$(cat "$TEST_LOG")" "DOWNLOAD_FAILED"
+  assert_eq "a failure is not also a finish" "$(grep -c DOWNLOAD_FINISHED "$TEST_LOG")" "1"
+
+  send_cmd "GOTO $base/later.bin"
+  wait_for "DOWNLOAD_NAME: later" 10; sleep 2
+  assert_eq "a destination given later" "$(size later.bin)" "1000"
+
+  send_cmd "GOTO $base/page"
+  wait_for "WKDEMO_LOADED: $base" 10
+  eval_js "document.getElementById('a').click()" >/dev/null
+  wait_for "DOWNLOAD_STARTED: action" 10; sleep 1
+  assert_match "a download link becomes a download" "$(grep DOWNLOAD_STARTED "$TEST_LOG")" "action "
+  assert_eq "a name with a space and an accent" "$(size 'link é.txt')" "1000"
+
+  local ends=$(grep -cE 'DOWNLOAD_(FAILED|FINISHED)' "$TEST_LOG")
+  send_cmd "GOTO $base/refuse.bin"
+  wait_for "DOWNLOAD_NAME: refuse" 10; sleep 1
+  assert_eq "no destination: nothing saved" "$(size refuse.bin)" "none"
+  assert_eq "no destination: no more callbacks" "$(grep -cE 'DOWNLOAD_(FAILED|FINISHED)' "$TEST_LOG")" "$ends"
+
+  send_cmd "GOTO $base/slow.bin"
+  wait_for "DOWNLOAD_NAME: slow.bin" 10; sleep 2
+  send_cmd "DOWNLOAD_PROGRESS"
+  wait_for "WKDEMO_DOWNLOAD_PROGRESS" 5
+  assert_match "progress part way" "$(grep DOWNLOAD_PROGRESS "$TEST_LOG")" ": [1-9][0-9]{4,5}/1000000"
+  send_cmd "DOWNLOAD_CANCEL"
+  wait_for "WKDEMO_DOWNLOAD_CANCELLED" 5; sleep 0.5
+  assert_eq "cancel answers once" "$(grep -c DOWNLOAD_CANCELLED "$TEST_LOG")" "1"
+  assert_eq "cancel: no more callbacks" "$(grep -cE 'DOWNLOAD_(FAILED|FINISHED)' "$TEST_LOG")" "$ends"
+  assert_eq "cancel: no file left" "$(ls "$dir" | grep -c slow)" "0"
+
+  send_cmd "GOTO $base/slow2.bin"
+  wait_for "DOWNLOAD_NAME: slow2" 10; sleep 1
+  send_cmd "CLOSE"
+  i=0; while kill -0 "$TEST_PID" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  kill -9 "$TEST_PID" 2>/dev/null
+  wait "$TEST_PID"
+  assert_eq "closing the window mid-download exits cleanly" "$?" "0"
+  assert_eq "no freed objects messaged" "$(grep -ciE 'zombie|deallocated' "$TEST_LOG")" "0"
+  TEST_PID=0
+  teardown_demo
+  kill $server 2>/dev/null; wait $server 2>/dev/null
+}
+
+# =====================================================================
 test_input_method() {
   echo "[test_input_method]"
   # An input method composing Japanese in a text field: marked text
@@ -1120,7 +1216,7 @@ test_javascript_types() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \
