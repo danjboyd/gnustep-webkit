@@ -906,6 +906,83 @@ PYEOF
   kill $server 2>/dev/null; wait $server 2>/dev/null
 }
 
+test_accessibility_tree() {
+  echo "[test_accessibility_tree]"
+  # WebKit's own accessibility (AT-SPI) tree for a read-only page with
+  # its scripts off, as Mail shows a message.  Only the page: GNUstep
+  # doesn't put the app itself on the accessibility bus, so a screen
+  # reader can't get here yet.  The bus is a private one.
+  if ! command -v dbus-daemon >/dev/null || ! python3 -c 'from gi.repository import Gio' 2>/dev/null; then
+    echo "  SKIP: needs dbus-daemon and python3-gi"
+    return
+  fi
+  cat > "$TMP/a11y.py" <<'PYEOF'
+import sys
+from gi.repository import Gio, GLib
+ACC = "org.a11y.atspi.Accessible"
+F = Gio.DBusConnectionFlags
+bus = Gio.DBusConnection.new_for_address_sync(
+    sys.argv[1], F.AUTHENTICATION_CLIENT | F.MESSAGE_BUS_CONNECTION, None, None)
+def call(name, path, iface, method, sig=None, *args):
+    return bus.call_sync(name, path, iface, method, GLib.Variant(sig, args) if sig else None,
+                         None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
+def prop(o, name):
+    return call(*o, "org.freedesktop.DBus.Properties", "Get", "(ss)", ACC, name)[0]
+def walk(o):
+    ifaces = call(*o, ACC, "GetInterfaces")[0]
+    text = uri = ""
+    if "org.a11y.atspi.Text" in ifaces:
+        text = call(*o, "org.a11y.atspi.Text", "GetText", "(ii)", 0, -1)[0]
+    role = call(*o, ACC, "GetRoleName")[0]
+    if role == "link":
+        uri = call(*o, "org.a11y.atspi.Hyperlink", "GetURI", "(i)", 0)[0]
+    level = call(*o, ACC, "GetAttributes")[0].get("level", "")
+    print("|".join([role + level, prop(o, "Name"), text, uri]))
+    for child in call(*o, ACC, "GetChildren")[0]:
+        walk(child)
+DBUS = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
+for name in call(*DBUS, "ListNames")[0]:
+    if ".WebProcess-" in name:
+        for item in call(name, "/org/a11y/atspi/cache", "org.a11y.atspi.Cache", "GetItems")[0]:
+            if item[0][1].startswith("/org/a11y/webkit/") and item[2][1] == "/org/a11y/atspi/null":
+                walk(item[0])
+PYEOF
+  local bus="unix:path=$TMP/a11y-bus" i=0
+  dbus-daemon --session --nofork --nopidfile --address="$bus" >/dev/null 2>&1 &
+  local daemon=$!
+  while [ ! -S "$TMP/a11y-bus" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  if ! AT_SPI_BUS_ADDRESS="$bus" WKDEMO_CONTENT_JS=0 setup_demo a11y; then
+    kill $daemon; FAIL=$((FAIL+1)); return
+  fi
+  # The tree, once the page with this title is in it.
+  tree() {
+    local n=0 out=""
+    while [ $n -lt 25 ]; do
+      out=$(python3 "$TMP/a11y.py" "$bus" 2>&1)
+      case "$out" in *"document web|$1|"*) break;; esac
+      sleep 0.2; n=$((n+1))
+    done
+    echo "$out"
+  }
+  has() { assert_eq "$1" "$(echo "$T" | grep -cxF -- "$2")" "1"; }
+  local T
+  send_cmd "HTML <!doctype html><html lang=en><title>Statement</title><div style='display:none'>hidden preview</div><h1>Your statement</h1><p>It is <b>ready</b> to read.</p><h2>Next</h2><a id=l href='https://example.org/view'>View it</a><img alt='Company logo' src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'>"
+  T=$(tree Statement)
+  assert_match "the document has the message's title" "$T" "document web\|Statement\|"
+  has "a heading, with its level" "heading1|Your statement|Your statement|"
+  has "a lower heading" "heading2|Next|Next|"
+  has "a paragraph's whole text" "paragraph||It is ready to read.|"
+  has "a link, with its address" "link|View it|View it|https://example.org/view"
+  has "an image's description" "image|Company logo||"
+  assert_eq "hidden text is left out" "$(echo "$T" | grep -c hidden)" "0"
+  send_cmd "HTML <title>Second</title><h1>Another message</h1>"
+  T=$(tree Second)
+  has "the next message replaces it" "heading1|Another message|Another message|"
+  assert_eq "and the first has gone" "$(echo "$T" | grep -c statement)" "0"
+  teardown_demo
+  kill $daemon 2>/dev/null; wait $daemon 2>/dev/null
+}
+
 test_downloads() {
   echo "[test_downloads]"
   # Real downloads from a local server, which sends slow-* files at
@@ -1454,7 +1531,7 @@ test_frame_orientation() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads content_blocking save_panel \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads accessibility_tree content_blocking save_panel \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \
