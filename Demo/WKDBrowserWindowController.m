@@ -37,6 +37,9 @@
 @end
 
 
+/* Test mode: the content rule list compiled from WKDEMO_RULES. */
+static WKContentRuleList *gTestRules = nil;
+
 @implementation WKDBrowserWindowController
 
 - (instancetype)init
@@ -83,6 +86,10 @@
    *   PANEL                      -> "WKDEMO_PANEL: <name> ok=<OK enabled>",
    *                                 or "none" with no save panel up
    *   PANEL_OK <directory>, PANEL_CANCEL
+   *   HTML <html>                -> loadHTMLString: at about:blank
+   *   RULES_CLEAR                -> remove WKDEMO_RULES' content rule list
+   *   NEW_VIEW                   -> replace the web view, as Mail does for each
+   *                                 message, with the same rule list
    *   CLOSE                      -> close the window (the last one quits)
    *   QUIT
    */
@@ -317,6 +324,29 @@
                                            data2:0]
              atStart:NO];
     fflush(stderr);
+  } else if ([cmd hasPrefix:@"HTML "]) {
+    [_webView loadHTMLString:[cmd substringFromIndex:5]
+                     baseURL:[NSURL URLWithString:@"about:blank"]];
+  } else if ([cmd isEqualToString:@"RULES_CLEAR"]) {
+    [[[_webView configuration] userContentController] removeContentRuleList:gTestRules];
+    fprintf(stderr, "WKDEMO_ACK: RULES_CLEAR\n");
+    fflush(stderr);
+  } else if ([cmd isEqualToString:@"NEW_VIEW"]) {
+    WKWebViewConfiguration *c = [[[WKWebViewConfiguration alloc] init] autorelease];
+    [c setWebsiteDataStore:[WKWebsiteDataStore nonPersistentDataStore]];
+    [[c defaultWebpagePreferences] setAllowsContentJavaScript:NO];
+    if (gTestRules != nil) [[c userContentController] addContentRuleList:gTestRules];
+    WKWebView *old = _webView;
+    _webView = [[WKWebView alloc] initWithFrame:[old frame] configuration:c];
+    [_webView setNavigationDelegate:(id <WKNavigationDelegate>)self];
+    [_webView setUIDelegate:(id <WKUIDelegate>)self];
+    [_webView setAutoresizingMask:[old autoresizingMask]];
+    [[old superview] replaceSubview:old with:_webView];
+    [old setNavigationDelegate:nil];
+    [old setUIDelegate:nil];
+    [old release];
+    fprintf(stderr, "WKDEMO_ACK: NEW_VIEW\n");
+    fflush(stderr);
   } else if ([cmd isEqualToString:@"CLOSE"]) {
     [[self window] performClose:nil];
   } else if ([cmd isEqualToString:@"QUIT"]) {
@@ -489,6 +519,34 @@
   }
   if (getenv("WKDEMO_JS") != NULL && strcmp(getenv("WKDEMO_JS"), "0") == 0) {
     [[config preferences] setJavaScriptEnabled:NO];
+  }
+
+  /* WKDEMO_RULES=<json> compiles a content rule list, stored in
+   * $WKDEMO_RULES_DIR, and waits for it, so that the view starts with
+   * it, as Mail's reader does.  The reader's store is non-persistent
+   * too. */
+  if (getenv("WKDEMO_RULES") != NULL && getenv("WKDEMO_RULES_DIR") != NULL) {
+    __block BOOL done = NO;
+    WKUserContentController *rules = [config userContentController];
+    NSURL *dir = [NSURL fileURLWithPath:
+                     [NSString stringWithUTF8String:getenv("WKDEMO_RULES_DIR")]];
+    [config setWebsiteDataStore:[WKWebsiteDataStore nonPersistentDataStore]];
+    [[WKContentRuleListStore storeForURL:dir]
+        compileContentRuleListForIdentifier:@"demo"
+                     encodedContentRuleList:[NSString stringWithUTF8String:getenv("WKDEMO_RULES")]
+                          completionHandler:^(WKContentRuleList *list, NSError *error) {
+      gTestRules = [list retain];
+      if (list != nil) [rules addContentRuleList:list];
+      fprintf(stderr, "WKDEMO_RULES: %s\n",
+              list != nil ? "ok" : [[error localizedDescription] UTF8String]);
+      fflush(stderr);
+      done = YES;
+    }];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!done && [end timeIntervalSinceNow] > 0) {
+      [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                               beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
   }
 
   /* Wire a JS->host message bridge for demonstration purposes. */

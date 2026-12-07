@@ -822,6 +822,90 @@ PYEOF
   kill $server 2>/dev/null; wait $server 2>/dev/null
 }
 
+test_content_blocking() {
+  echo "[test_content_blocking]"
+  # Mail's reader, with its rule: a rule list blocks http(s), so a message's remote
+  # images send nothing until the list is removed and the message is
+  # loaded again.  The local server's log says what was really sent.
+  mkdir -p "$TMP/rules"
+  cat > "$TMP/imgserver.py" <<'PYEOF'
+import base64, http.server, sys
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(sys.argv[2], "a") as f: f.write(self.path + "\n")
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(PNG)))
+        self.end_headers()
+        self.wfile.write(PNG)
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_port))
+s.serve_forever()
+PYEOF
+  rm -f "$TMP/imgport"; : > "$TMP/imgreq"
+  python3 "$TMP/imgserver.py" "$TMP/imgport" "$TMP/imgreq" &
+  local server=$! i=0
+  while [ ! -s "$TMP/imgport" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  local base="http://127.0.0.1:$(cat "$TMP/imgport")"
+  local dot="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+  # What the page shows: the remote image's width, then the inline one's.
+  local widths="['r','i'].map(function(n){return document.getElementById(n).naturalWidth}).join()"
+  page() { echo "HTML <title>$1</title><img id=r src='$base/img-$1.png'><img id=i src='$dot'><p style='background:url($base/css-$1.png)'>x"; }
+  reqs() { grep -c -- "-$1.png" "$TMP/imgreq"; }
+  # The page is in, and both images have loaded or failed.
+  settle() {
+    local n=0
+    while [ $n -lt 50 ]; do
+      case "$(eval_js "document.title + [].every.call(document.images, function(m){return m.complete}) + document.readyState")" in
+        "string $1truecomplete") sleep 1; return 0;;
+      esac
+      sleep 0.1; n=$((n+1))
+    done
+    return 1
+  }
+
+  if ! WKDEMO_CONTENT_JS=0 WKDEMO_RULES_DIR="$TMP/rules" \
+       WKDEMO_RULES='[{"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}}]' \
+       setup_demo blocking; then
+    kill $server; FAIL=$((FAIL+1)); return
+  fi
+  assert_eq "the rule list compiles" "$(grep '^WKDEMO_RULES' "$TEST_LOG")" "WKDEMO_RULES: ok"
+
+  send_cmd "$(page blocked)"; settle blocked
+  assert_eq "blocked: the message shows, with its inline image only" "$(eval_js "document.title + ' ' + $widths")" "string blocked 0,1"
+  assert_eq "blocked: nothing was requested" "$(cat "$TMP/imgreq")" ""
+
+  send_cmd "$(page again)"; settle again
+  assert_eq "blocked: nor for the next message" "$(eval_js "document.title + ' ' + $widths") $(wc -l < "$TMP/imgreq")" "string again 0,1 0"
+
+  send_cmd "RULES_CLEAR"; wait_for "ACK: RULES_CLEAR" 5; sleep 1
+  assert_eq "removing the list alone requests nothing" "$(cat "$TMP/imgreq")" ""
+
+  send_cmd "$(page allowed)"; settle allowed
+  assert_eq "allowed: the remote image shows" "$(eval_js "document.title + ' ' + $widths")" "string allowed 1,1"
+  assert_eq "allowed: the image and the background were requested" "$(reqs allowed)" "2"
+  assert_eq "allowed: nothing from the blocked messages" "$(( $(reqs blocked) + $(reqs again) ))" "0"
+
+  # The next message has its own view, with the same list.
+  send_cmd "NEW_VIEW"; wait_for "ACK: NEW_VIEW" 5
+  send_cmd "$(page next)"; settle next
+  assert_eq "allowing one message doesn't allow the next" "$(eval_js "document.title + ' ' + $widths") $(reqs next)" "string next 0,1 0"
+  send_cmd "RULES_CLEAR"   # and, like Mail, load straight away
+  send_cmd "$(page next2)"; settle next2
+  assert_eq "which can then be allowed too" "$(eval_js "document.title + ' ' + $widths") $(reqs next2)" "string next2 1,1 2"
+  teardown_demo
+
+  # Without a rule list the same page does reach the server, so silence
+  # above means blocked.
+  if ! WKDEMO_CONTENT_JS=0 setup_demo noblocking; then kill $server; FAIL=$((FAIL+1)); return; fi
+  send_cmd "$(page plain)"; settle plain
+  assert_eq "no rule list: the image is requested and shows" "$(eval_js "document.title + ' ' + $widths") $(reqs plain)" "string plain 1,1 2"
+  teardown_demo
+  kill $server 2>/dev/null; wait $server 2>/dev/null
+}
+
 test_downloads() {
   echo "[test_downloads]"
   # Real downloads from a local server, which sends slow-* files at
@@ -1370,7 +1454,7 @@ test_frame_orientation() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads save_panel \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads content_blocking save_panel \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \
