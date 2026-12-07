@@ -24,6 +24,7 @@
 
 @class WKWebViewConfiguration;
 @class WKWebView;
+@class WKDownload;
 @class GSWebKitBackend;
 
 /* Callbacks that the backend posts up to its WKWebView host.  All
@@ -57,7 +58,15 @@
     decidePolicyForNavigationToURL:(NSURL *)url
                     navigationType:(NSInteger)type
                        isNewWindow:(BOOL)isNewWindow
-                          decision:(void (^)(BOOL allow))decide;
+                          decision:(void (^)(NSInteger policy))decide;
+
+/* Response policy: the same, for a response that has arrived. */
+- (BOOL)backendWantsResponsePolicy:(GSWebKitBackend *)backend;
+- (void)backend:(GSWebKitBackend *)backend
+    decidePolicyForResponse:(NSURLResponse *)response
+                  mainFrame:(BOOL)mainFrame
+            canShowMIMEType:(BOOL)canShow
+                   decision:(void (^)(NSInteger policy))decide;
 
 /* Property changes. */
 - (void)backend:(GSWebKitBackend *)backend didChangeTitle:(NSString *)title;
@@ -104,18 +113,9 @@
                           mimeTypes:(NSArray *)mimeTypes
                          completion:(void (^)(NSArray *fileURLs))completion;
 
-/* Download starting.  The engine is about to start downloading
- * `suggestedFilename` with the given response.  The completion block
- * should be invoked with the destination NSURL (or nil to cancel). */
-- (void)backend:(GSWebKitBackend *)backend
-    didStartDownloadOfFilename:(NSString *)suggestedFilename
-                       response:(NSURLResponse *)response
-                     completion:(void (^)(NSURL *destinationURL))completion;
-- (void)backend:(GSWebKitBackend *)backend
-    didFinishDownloadToURL:(NSURL *)destinationURL;
-- (void)backend:(GSWebKitBackend *)backend
-    didFailDownloadWithError:(NSError *)error
-                  destination:(NSURL *)destinationURL;
+/* A download has started.  The host offers it to the app, which may set
+ * its delegate. */
+- (void)backend:(GSWebKitBackend *)backend didStartDownload:(WKDownload *)download;
 
 @end
 

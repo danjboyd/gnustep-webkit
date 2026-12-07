@@ -95,7 +95,8 @@ Behaviour:
 - Find in page (`Cmd+F`)
 - Page zoom (`Cmd+=` / `Cmd+-` / `Cmd+0`)
 - File chooser (`<input type=file>`) via `NSOpenPanel`
-- Downloads via `NSSavePanel` (full `WKDownload` + `WKDownloadDelegate`)
+- Downloads: `WKDownload` + `WKDownloadDelegate` (progress, cancel), or an
+  `NSSavePanel` when no delegate is set
 - Custom URL schemes (`myapp://...`)
 - JS↔native bridge in both directions
 - KVO on `title`, `URL`, `estimatedProgress`, `loading`

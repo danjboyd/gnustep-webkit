@@ -17,6 +17,7 @@
 #import <WebKit/WKNavigationResponse.h>
 
 @class WKWebView;
+@class WKDownload;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -62,6 +63,19 @@ typedef NS_ENUM(NSInteger, WKNavigationResponsePolicy) {
 - (void)webView:(WKWebView *)webView
     didFailNavigation:(WKNavigation *)navigation
             withError:(NSError *)error;
+
+/* A navigation, or a link with a download attribute, became a download.
+ * Set the download's delegate here; without one, WebKit asks the user
+ * where to save with an NSSavePanel. */
+- (void)webView:(WKWebView *)webView
+    navigationAction:(WKNavigationAction *)navigationAction
+   didBecomeDownload:(WKDownload *)download;
+
+/* A response became a download, because the response policy answered
+ * WKNavigationResponsePolicyDownload. */
+- (void)webView:(WKWebView *)webView
+    navigationResponse:(WKNavigationResponse *)navigationResponse
+     didBecomeDownload:(WKDownload *)download;
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView;
 
