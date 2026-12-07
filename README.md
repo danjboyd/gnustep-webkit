@@ -159,9 +159,9 @@ Things that don't work yet and the reason:
 | Engine‑native drag‑and‑drop | Same flag | Custom WPE build needed |
 | Engine clipboard | `_wpe_pasteboard_interface` isn't exported by WPEBackend‑FDO, so the engine's `Ctrl+V` reads an empty clipboard. We bypass via `NSPasteboard`. | Custom WPE build needed |
 | PDF / print | The WPE port doesn't ship `webkit_print_operation` at all | Custom WPE build (and WPE upstream patch) |
-| EGL / dma‑buf rendering | Currently CPU‑side SHM. EGL textures would give us hardware compositing for video/animation. | Open contribution |
+| EGL / dma‑buf rendering | Pages are drawn in software, for now by decision: see [`Documentation/Rendering.md`](Documentation/Rendering.md). | Needs a GPU machine |
 | `g_main_context` integration into `NSRunLoop` | 60 Hz `NSTimer` works fine; a pollfd‑driven version was tried but introduced WebKit IPC reply latency. | Open contribution |
-| Accessibility | `-accessibilityRoleDescription` stub. Real AT‑SPI ↔ `NSAccessibility` bridge is a separate project. | Open contribution |
+| Accessibility | Keyboard reading works; no screen reader, and Tab does not leave the page: see [`Documentation/Accessibility.md`](Documentation/Accessibility.md). | Open contribution |
 | In‑window tab bar | Demo has `Cmd+N` for new window; full tabs UI is demo polish, not framework work. | Open contribution |
 
 Architectural details and per‑distro install notes:

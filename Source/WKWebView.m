@@ -720,6 +720,7 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
     case NSDeleteCharacter:       /* 0x7f, Apple's "delete" key */
     case 0x08:                    return GS_WKKEY_BackSpace;
     case 0x09:                    return GS_WKKEY_Tab;
+    case NSBackTabCharacter:      return GS_WKKEY_Tab;   /* Shift-Tab; the event has Shift set */
     case 0x0d:
     case 0x03:                    return GS_WKKEY_Return;
     case 0x1b:                    return GS_WKKEY_Escape;

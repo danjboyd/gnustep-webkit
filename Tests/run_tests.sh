@@ -983,6 +983,40 @@ PYEOF
   kill $daemon 2>/dev/null; wait $daemon 2>/dev/null
 }
 
+test_keyboard_reading() {
+  echo "[test_keyboard_reading]"
+  # A read-only page with its own scripts off (as Mail shows a message)
+  # is usable from the keyboard: scroll, move between links, follow one.
+  WKDEMO_CONTENT_JS=0 setup_demo keyboard || return
+  send_cmd "GOTO data:text/html,$(encode '<!doctype html><html lang=en><title>m</title><body><a id=l1 href="myapp://x/one">one</a><p id=mid>text</p><a id=l2 href="myapp://x/cancel-me">two</a><div style="height:3000px">tall</div>')"
+  wait_for "WKDEMO_LOADED: data:" 10 || { echo "  page never loaded"; teardown_demo; FAIL=$((FAIL+1)); return; }
+  local wid
+  wid=$(DISPLAY=$XDISP xdotool search --name "GNUstep WebKit Demo" | head -n 1)
+  DISPLAY=$XDISP xdotool windowmove "$wid" 0 0 2>/dev/null
+  DISPLAY=$XDISP xdotool mousemove --sync 400 400 click 1
+  sleep 0.5
+  press() { DISPLAY=$XDISP xdotool key --clearmodifiers "$1"; sleep 0.7; }
+  local focus='document.activeElement.id'
+  press Next
+  assert_match "Page Down scrolls" "$(eval_js 'scrollY')" '^number [1-9]'
+  press End
+  assert_match "End goes to the bottom" "$(eval_js 'String(scrollY + innerHeight >= document.documentElement.scrollHeight - 2)')" 'true'
+  press Home
+  assert_eq "Home goes to the top" "$(eval_js 'scrollY')" "number 0"
+  # Start from the top of the page, not from where the click was.
+  eval_js "document.getElementById('l1').focus()" >/dev/null
+  press Tab
+  assert_eq "Tab goes to the next link" "$(eval_js "$focus")" "string l2"
+  assert_match "the focused link shows it" "$(eval_js 'getComputedStyle(document.activeElement).outlineStyle')" '^string (auto|solid)'
+  press shift+Tab
+  assert_eq "Shift-Tab goes back" "$(eval_js "$focus")" "string l1"
+  press Tab
+  press Return
+  wait_for "WKDEMO_POLICY: 0 myapp://x/cancel-me" 5
+  assert_match "Return follows the link, through the app's policy" "$(grep POLICY "$TEST_LOG")" "0 myapp://x/cancel-me"
+  teardown_demo
+}
+
 test_downloads() {
   echo "[test_downloads]"
   # Real downloads from a local server, which sends slow-* files at
@@ -1531,7 +1565,7 @@ test_frame_orientation() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads accessibility_tree content_blocking save_panel \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads keyboard_reading accessibility_tree content_blocking save_panel \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \
