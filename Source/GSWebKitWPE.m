@@ -273,9 +273,10 @@ struct GSWPE_PendingEval {
                                            G_CALLBACK(GSWPE_OnRunFileChooser), self);
 
   /* In WPE 2.x the download-started signal lives on
-   * WebKitNetworkSession, not WebKitWebContext (where it was in older
-   * versions).  Connect to the default session. */
-  WebKitNetworkSession *netSession = webkit_network_session_get_default();
+   * WebKitNetworkSession.  Use the session actually attached to this
+   * view; it may not be the process-wide default session. */
+  WebKitNetworkSession *netSession =
+      webkit_web_view_get_network_session(_view);
   if (netSession != NULL) {
     _signalDownloadStarted = g_signal_connect(netSession, "download-started",
                                               G_CALLBACK(GSWPE_OnDownloadStarted), self);
@@ -393,7 +394,8 @@ struct GSWPE_PendingEval {
     if (_signalMouseTarget)     g_signal_handler_disconnect(_view, _signalMouseTarget);
     if (_signalRunFileChooser)  g_signal_handler_disconnect(_view, _signalRunFileChooser);
     if (_signalDownloadStarted) {
-      WebKitNetworkSession *netSession = webkit_network_session_get_default();
+      WebKitNetworkSession *netSession =
+          webkit_web_view_get_network_session(_view);
       if (netSession != NULL) {
         g_signal_handler_disconnect(netSession, _signalDownloadStarted);
       }

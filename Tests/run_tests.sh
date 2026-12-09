@@ -224,6 +224,40 @@ test_load() {
 }
 
 # =====================================================================
+test_download() {
+  echo "[test_download]"
+  setup_demo download || return
+
+  local download_file="$TMP/sample-download.bin"
+  head -c 4096 /dev/urandom > "$download_file"
+  local windows_before windows_after
+  windows_before=$(DISPLAY=$XDISP xwininfo -root -tree 2>/dev/null |
+                   grep -Ec '^[[:space:]]+0x[0-9a-f]+ "' || true)
+
+  send_cmd "GOTO file://$download_file"
+  local deadline=$(( $(date +%s) + 15 ))
+  windows_after=$windows_before
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    windows_after=$(DISPLAY=$XDISP xwininfo -root -tree 2>/dev/null |
+                    grep -Ec '^[[:space:]]+0x[0-9a-f]+ "' || true)
+    if [ "$windows_after" -gt "$windows_before" ]; then
+      break
+    fi
+    sleep 0.1
+  done
+
+  if [ "$windows_after" -gt "$windows_before" ]; then
+    echo "  PASS download opens save panel"
+    PASS=$((PASS+1))
+  else
+    echo "  FAIL download did not open a save panel"
+    tail -n 20 "$TEST_LOG" | sed 's/^/    /'
+    FAIL=$((FAIL+1))
+  fi
+  teardown_demo
+}
+
+# =====================================================================
 test_drag_select() {
   echo "[test_drag_select]"
   setup_demo drag || return
@@ -864,6 +898,7 @@ TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
               custom_scheme back_forward \
               dom_event_listeners form_typing kvo_title \
+              download \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \
               window_size_propagation promise_resolution dom_storage \

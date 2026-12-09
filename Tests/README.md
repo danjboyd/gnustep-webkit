@@ -38,13 +38,14 @@ WKDEMO_KEEP_LOGS=1 ./Tests/run_tests.sh paste     # keep /tmp/wkdemo-tests.XXX/
 WKDEMO_TRACE_EVENTS=1 ./Tests/run_tests.sh drag_select  # per-event logging
 ```
 
-Current count: **43 assertions across 22 test functions.**
+Current count: **44 assertions across 23 test functions.**
 
 What each tests:
 
 | Test | What it asserts |
 | --- | --- |
 | `load` | innerText of a known-content data: URL is populated |
+| `download` | a navigation WebKit cannot display opens the save panel |
 | `drag_select` | mousedown + drag (via JS shim) extends selection; programmatic selection separately works; selection clears |
 | `resize_repaint` | `window.innerWidth` follows window-frame resize commands |
 | `paste` | Ctrl+C copy via NSPasteboard, Ctrl+V into a different input recovers the same text |
