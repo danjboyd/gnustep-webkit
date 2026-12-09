@@ -116,6 +116,7 @@
  * session (webkit_network_session_new_ephemeral, created on first use)
  * for a non-persistent one. */
 - (void *)_networkSession;
++ (unsigned)_wpeDataTypesFromSet:(NSSet<NSString *> *)dataTypes;
 @end
 
 #import <WebKit/WKWebViewConfiguration.h>

@@ -2,7 +2,7 @@
  *
  * Storage for cookies, caches, local storage etc. attached to a
  * WKWebView.  v1 exposes only the persistent/non-persistent factories
- * and identity comparisons; data-removal APIs are stubbed.
+ * and identity comparisons, plus website-data removal.
  *
  * Copyright (C) 2026 Free Software Foundation, Inc.
  *
@@ -29,6 +29,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, strong) WKHTTPCookieStore *httpCookieStore;
 
 + (NSSet<NSString *> *)allWebsiteDataTypes;
+
+- (void)removeDataOfTypes:(NSSet<NSString *> *)dataTypes
+           modifiedSince:(NSDate *)date
+       completionHandler:(void (^)(void))completionHandler;
 
 @end
 
