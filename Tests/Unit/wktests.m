@@ -12,6 +12,10 @@
 #import <WebKit/WebKit.h>
 #include <stdio.h>
 
+@interface WKWebsiteDataStore (_Test)
++ (unsigned)_wpeDataTypesFromSet:(NSSet<NSString *> *)dataTypes;
+@end
+
 /* Re-declare the small slice of internal API we need to drive the
  * value types from outside the framework's own implementation files. */
 @interface WKBackForwardListItem (_Test)
@@ -284,6 +288,14 @@ static void test_WKWebsiteDataStore(void)
   NSSet *types = [WKWebsiteDataStore allWebsiteDataTypes];
   EXPECT([types count] >= 5, "allWebsiteDataTypes has multiple entries");
   EXPECT([types containsObject:@"WKWebsiteDataTypeCookies"], "cookies type listed");
+  unsigned mapped = [WKWebsiteDataStore _wpeDataTypesFromSet:
+      [NSSet setWithObjects:@"WKWebsiteDataTypeDiskCache",
+                            @"WKWebsiteDataTypeCookies",
+                            @"WKWebsiteDataTypeUnsupported", nil]];
+  EXPECT((mapped & (1u << 1)) != 0, "disk cache maps to WPE disk cache");
+  EXPECT((mapped & (1u << 6)) != 0, "cookies map to WPE cookies");
+  EXPECT(mapped == ((1u << 1) | (1u << 6)),
+         "unsupported types are ignored");
 }
 
 static void test_WKWebsiteDataStore_cookieStore(void)
@@ -295,6 +307,24 @@ static void test_WKWebsiteDataStore_cookieStore(void)
       [[WKWebsiteDataStore defaultDataStore] httpCookieStore];
   EXPECT(cs1 != nil, "cookie store exists");
   EXPECT(cs1 == cs2, "cookie store is cached on the data store");
+}
+
+static void test_WKWebsiteDataStore_clear_withoutTypes(void)
+{
+  fprintf(stderr, "[WKWebsiteDataStore removeDataOfTypes empty]\n");
+  __block BOOL completed = NO;
+  [[WKWebsiteDataStore defaultDataStore]
+      removeDataOfTypes:[NSSet set]
+          modifiedSince:[NSDate distantPast]
+      completionHandler:^{ completed = YES; }];
+  EXPECT(completed, "empty type set completes without WPE operation");
+
+  completed = NO;
+  [[WKWebsiteDataStore defaultDataStore]
+      removeDataOfTypes:[NSSet setWithObject:@"WKWebsiteDataTypeCookies"]
+          modifiedSince:[NSDate dateWithTimeIntervalSinceNow:60]
+      completionHandler:^{ completed = YES; }];
+  EXPECT(completed, "future modifiedSince completes without clearing");
 }
 
 static void test_WKProcessPool(void)
@@ -579,6 +609,7 @@ int main(int argc, const char *argv[])
   test_WKPreferences_defaults();
   test_WKPreferences_mutations();
   test_WKWebsiteDataStore();
+  test_WKWebsiteDataStore_clear_withoutTypes();
   test_WKWebsiteDataStore_cookieStore();
   test_WKProcessPool();
   test_WKSecurityOrigin();

@@ -86,6 +86,7 @@
 
 @interface WKWebsiteDataStore ()
 - (instancetype)_initPersistent:(BOOL)persistent;
++ (unsigned)_wpeDataTypesFromSet:(NSSet<NSString *> *)dataTypes;
 @end
 
 #import <WebKit/WKWebViewConfiguration.h>
