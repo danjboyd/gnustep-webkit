@@ -117,6 +117,7 @@
  * for a non-persistent one. */
 - (void *)_networkSession;
 + (unsigned)_wpeDataTypesFromSet:(NSSet<NSString *> *)dataTypes;
++ (long long)_wpeTimeSpanFromDate:(NSDate *)date;
 @end
 
 #import <WebKit/WKWebViewConfiguration.h>
