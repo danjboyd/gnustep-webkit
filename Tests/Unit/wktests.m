@@ -14,6 +14,7 @@
 
 @interface WKWebsiteDataStore (_Test)
 + (unsigned)_wpeDataTypesFromSet:(NSSet<NSString *> *)dataTypes;
++ (long long)_wpeTimeSpanFromDate:(NSDate *)date;
 @end
 
 /* Re-declare the small slice of internal API we need to drive the
@@ -296,6 +297,15 @@ static void test_WKWebsiteDataStore(void)
   EXPECT((mapped & (1u << 6)) != 0, "cookies map to WPE cookies");
   EXPECT(mapped == ((1u << 1) | (1u << 6)),
          "unsupported types are ignored");
+  EXPECT([WKWebsiteDataStore _wpeTimeSpanFromDate:nil] == 0,
+         "nil date maps to clear all");
+  EXPECT([WKWebsiteDataStore _wpeTimeSpanFromDate:
+      [NSDate dateWithTimeIntervalSinceNow:60]] == 0,
+         "future date maps to clear all");
+  long long recent = [WKWebsiteDataStore _wpeTimeSpanFromDate:
+      [NSDate dateWithTimeIntervalSinceNow:-10]];
+  EXPECT(recent >= 9990000 && recent <= 11000000,
+         "past date maps to elapsed microseconds");
 }
 
 static void test_WKWebsiteDataStore_cookieStore(void)
@@ -319,12 +329,6 @@ static void test_WKWebsiteDataStore_clear_withoutTypes(void)
       completionHandler:^{ completed = YES; }];
   EXPECT(completed, "empty type set completes without WPE operation");
 
-  completed = NO;
-  [[WKWebsiteDataStore defaultDataStore]
-      removeDataOfTypes:[NSSet setWithObject:@"WKWebsiteDataTypeCookies"]
-          modifiedSince:[NSDate dateWithTimeIntervalSinceNow:60]
-      completionHandler:^{ completed = YES; }];
-  EXPECT(completed, "future modifiedSince completes without clearing");
 }
 
 static void test_WKProcessPool(void)

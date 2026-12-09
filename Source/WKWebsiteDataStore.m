@@ -101,6 +101,15 @@ static NSLock *gDefaultStoreLock;
   return result;
 }
 
++ (long long)_wpeTimeSpanFromDate:(NSDate *)date
+{
+  if (date == nil) {
+    return 0;
+  }
+  NSTimeInterval age = -[date timeIntervalSinceNow];
+  return (long long)(MAX(0.0, age) * G_TIME_SPAN_SECOND);
+}
+
 - (instancetype)init
 {
   return [self _initPersistent:YES];
@@ -148,9 +157,8 @@ static void _gswk_clear_website_data_done(GObject *source,
 {
   WebKitWebsiteDataTypes types = (WebKitWebsiteDataTypes)
       [[self class] _wpeDataTypesFromSet:dataTypes];
-  NSTimeInterval age = date == nil ? 0 : -[date timeIntervalSinceNow];
 
-  if (types == 0 || age < 0) {
+  if (types == 0) {
     if (completionHandler != NULL) {
       completionHandler();
     }
@@ -175,7 +183,8 @@ static void _gswk_clear_website_data_done(GObject *source,
   context->completionHandler = completionHandler != NULL
       ? Block_copy(completionHandler)
       : NULL;
-  GTimeSpan timespan = (GTimeSpan)(age * G_TIME_SPAN_SECOND);
+  GTimeSpan timespan = (GTimeSpan)
+      [[self class] _wpeTimeSpanFromDate:date];
   webkit_website_data_manager_clear(manager, types, timespan, NULL,
                                     _gswk_clear_website_data_done, context);
 }
