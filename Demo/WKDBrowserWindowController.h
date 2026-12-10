@@ -69,6 +69,10 @@
  * registration round-trip working.  Responds to myapp://* with a
  * canned HTML page that includes the URL it was loaded from. */
 @interface _WKDAppSchemeHandler : NSObject <WKURLSchemeHandler>
+{
+@public
+  int viewNumber;   /* NEW_VIEW's count; 0 for the first view */
+}
 @end
 
 #endif

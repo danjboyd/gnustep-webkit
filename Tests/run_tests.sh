@@ -1017,6 +1017,30 @@ test_keyboard_reading() {
   teardown_demo
 }
 
+test_views_released() {
+  echo "[test_views_released]"
+  # Mail makes a new web view for each message.  Each one's scheme
+  # requests go to its own handler, and a view that's gone takes its
+  # web process with it.
+  setup_demo views || return
+  children() { sleep 2; pgrep -c -P "$TEST_PID"; }
+  local n first served=""
+  for n in 1 2 3 4 5 6; do
+    send_cmd "NEW_VIEW"; wait_for "ACK: NEW_VIEW" 5
+    send_cmd "GOTO myapp://view/$n"
+    wait_for "WKDEMO_LOADED: myapp://view/$n" 10
+    sleep 0.3
+    served="$served $(eval_js "document.getElementById('view').textContent" | sed 's/^string //')"
+    [ $n = 1 ] && first=$(children)
+  done
+  assert_eq "each view's requests go to its own handler, with the view" \
+    "$served" " 1 view 2 view 3 view 4 view 5 view 6 view"
+  local last=$(children)
+  assert_eq "replaced views don't leave web processes behind" \
+    "$([ "$last" -le "$first" ] && echo yes || echo "no: $first after one view, $last after six")" "yes"
+  teardown_demo
+}
+
 test_tab_leaves_page() {
   echo "[test_tab_leaves_page]"
   # Tab past the page's last link goes to the window's next control, and
@@ -1612,7 +1636,7 @@ test_frame_orientation() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads tab_leaves_page keyboard_reading accessibility_tree content_blocking save_panel \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads views_released tab_leaves_page keyboard_reading accessibility_tree content_blocking save_panel \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \

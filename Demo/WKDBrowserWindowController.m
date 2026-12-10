@@ -10,16 +10,17 @@
 @implementation _WKDAppSchemeHandler
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id <WKURLSchemeTask>)task
 {
-  (void)webView;
   NSString *uri = [[[task request] URL] absoluteString];
   NSString *body = [NSString stringWithFormat:
       @"<!doctype html><html><body style='font-family:sans-serif'>"
+      @"<p hidden id=view>%d %@</p>"
       @"<h1>Custom scheme handler</h1>"
       @"<p>WebKit asked the host for this URL:</p>"
       @"<pre style='background:#eef;padding:8px'>%@</pre>"
       @"<p>The framework's <code>WKURLSchemeHandler</code> implementation "
       @"is what produced this page.</p>"
-      @"</body></html>", uri];
+      @"</body></html>",
+      viewNumber, [webView isKindOfClass:[WKWebView class]] ? @"view" : @"none", uri];
   NSData *data = [body dataUsingEncoding:NSUTF8StringEncoding];
   NSURLResponse *resp = [[[NSURLResponse alloc]
       initWithURL:[[task request] URL]
@@ -89,7 +90,8 @@ static WKContentRuleList *gTestRules = nil;
    *   HTML <html>                -> loadHTMLString: at about:blank
    *   RULES_CLEAR                -> remove WKDEMO_RULES' content rule list
    *   NEW_VIEW                   -> replace the web view, as Mail does for each
-   *                                 message, with the same rule list
+   *                                 message, with the same rule list and a
+   *                                 myapp: handler of its own, numbered
    *   FOCUS_PAGE                 -> make the web view first responder
    *   RESPONDER                  -> "WKDEMO_RESPONDER: page|before|after|other"
    *                                 (its neighbours in the key view loop)
@@ -339,6 +341,11 @@ static WKContentRuleList *gTestRules = nil;
     [c setWebsiteDataStore:[WKWebsiteDataStore nonPersistentDataStore]];
     [[c defaultWebpagePreferences] setAllowsContentJavaScript:NO];
     if (gTestRules != nil) [[c userContentController] addContentRuleList:gTestRules];
+    /* A handler of its own, which says which view it serves. */
+    static int views;
+    _WKDAppSchemeHandler *scheme = [[[_WKDAppSchemeHandler alloc] init] autorelease];
+    scheme->viewNumber = ++views;
+    [c setURLSchemeHandler:scheme forURLScheme:@"myapp"];
     WKWebView *old = _webView;
     _webView = [[WKWebView alloc] initWithFrame:[old frame] configuration:c];
     [_webView setNavigationDelegate:(id <WKNavigationDelegate>)self];
