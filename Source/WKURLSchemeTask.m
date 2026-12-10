@@ -94,36 +94,17 @@
 @end
 
 
-/* Static C trampoline that WebKit calls when a URL with a registered
- * custom scheme is loaded.  user_data is the (handler, webview)
- * pair stashed by the framework when the scheme was registered. */
-struct _GSWKSchemeReg {
-  id <WKURLSchemeHandler> handler;     /* weak per Apple convention */
-  __unsafe_unretained id  webView;     /* weak */
-};
-
-void _GSWKSchemeReg_Free(void *p)
-{
-  struct _GSWKSchemeReg *reg = p;
-  if (reg != NULL) {
-    [reg->handler release];   /* matched with retain in
-                                 installSchemeHandlersFrom: */
-    g_free(reg);
-  }
-}
-
-void _GSWKSchemeCallback(void *req_void, void *user_data)
+/* Hands a request for a custom scheme to the handler of the view that
+ * made it (GSWebKitWPE.m).  With no handler, the request fails. */
+void _GSWKStartSchemeTask(void *req_void, id handler, id webView)
 {
   WebKitURISchemeRequest *req = (WebKitURISchemeRequest *)req_void;
-  struct _GSWKSchemeReg *reg = user_data;
-  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
   _GSWKURLSchemeTask *task = [[[_GSWKURLSchemeTask alloc] _initWithRequest:req]
                                   autorelease];
-  if (reg && [reg->handler respondsToSelector:@selector(webView:startURLSchemeTask:)]) {
-    [reg->handler webView:reg->webView startURLSchemeTask:task];
+  if ([handler respondsToSelector:@selector(webView:startURLSchemeTask:)]) {
+    [handler webView:webView startURLSchemeTask:task];
   } else {
     NSError *err = [NSError errorWithDomain:@"WKURLScheme" code:1 userInfo:nil];
     [task didFailWithError:err];
   }
-  [pool release];
 }
