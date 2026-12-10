@@ -923,6 +923,53 @@ test_javascript_types() {
 }
 
 
+# =====================================================================
+# The frame must reach the screen the right way up: the page's top
+# (red) above its bottom (blue).  Reads the screen with xwd.
+xwd_colors() {
+  xwd -root -silent -display $XDISP | python3 -c '
+import sys, struct
+d = sys.stdin.buffer.read()
+h = struct.unpack(">25I", d[:100])
+hs, w, ht, order, bpp, bpl, ncol = h[0], h[4], h[5], h[7], h[11], h[12], h[19]
+px = d[hs + ncol * 12:]
+if bpp not in (24, 32): print("bpp", bpp); sys.exit()
+n = bpp // 8
+big = order != 0
+rows = []
+for y in range(ht):
+    line = px[y * bpl:(y + 1) * bpl]
+    r = b = 0
+    for x in range(0, w, 8):
+        v = int.from_bytes(line[x * n:x * n + n], "big" if big else "little") & 0xffffff
+        if v == 0xff0000: r += 1
+        elif v == 0x0000ff: b += 1
+    if r > 20: rows.append("red")
+    elif b > 20: rows.append("blue")
+print((rows[0] + " " + rows[-1]) if rows else "none")
+'
+}
+
+test_frame_orientation() {
+  echo "[test_frame_orientation]"
+  setup_demo orient || return
+
+  local html='<!doctype html><html><body style="margin:0;background:#00f">
+<div style="height:150px;background:#f00"></div></body></html>'
+  send_cmd "GOTO data:text/html;charset=utf-8,$(encode "$html")"
+  if ! wait_for "WKDEMO_LOADED:" 15; then
+    echo "  page never loaded"; FAIL=$((FAIL+1)); teardown_demo; return
+  fi
+  sleep 1
+
+  local got
+  got=$(xwd_colors)
+  echo "  top and bottom colour rows: $got"
+  assert_eq "page top (red) drawn above its bottom (blue)" "$got" "red blue"
+
+  teardown_demo
+}
+
 # ---------- driver --------------------------------------------------
 
 TESTS="${1:-load drag_select resize_repaint paste \
@@ -932,7 +979,7 @@ TESTS="${1:-load drag_select resize_repaint paste \
               javascript_types user_script_injection script_message_bridge \
               load_failure scroll_wheel visited_link_history user_agent \
               window_size_propagation promise_resolution dom_storage \
-              cookie_roundtrip snapshot}"
+              cookie_roundtrip snapshot frame_orientation}"
 start_xvfb
 
 for t in $TESTS; do
