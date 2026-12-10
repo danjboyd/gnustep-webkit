@@ -73,10 +73,15 @@ struct GSWPE_ExportLink {
 };
 static void GSWPE_ExportLinkFree(void *data);
 
-/* Custom URL schemes are registered on WebKit's web context, which every
- * view shares, and only once each.  So each scheme is registered once,
- * and a request goes to the handler of the view that made it. */
-static GHashTable *GSWPE_schemesRegistered;  /* scheme (char *) -> itself */
+/* Custom URL schemes are registered on WebKit's web context, which views
+ * share (all use the default context today), and only once each.  So each
+ * scheme is registered once per context, and a request goes to the
+ * handler of the view that made it.
+ *
+ * Threads: all of this, -shutdown, and the frame callbacks run on the
+ * main thread, from GLib's default main context, which the GLib pump
+ * drives there.  WebKit calls nothing on other threads. */
+static GHashTable *GSWPE_schemesRegistered;  /* "<context>:<scheme>" -> itself */
 static GHashTable *GSWPE_backendsByView;     /* WebKitWebView * -> GSWebKitWPE *, unretained */
 static void GSWPE_OnSchemeRequest(WebKitURISchemeRequest *request, gpointer unused);
 static void GSWPE_OnLoadChanged(WebKitWebView *view, WebKitLoadEvent ev, gpointer ud);
@@ -340,8 +345,11 @@ struct GSWPE_PendingEval {
   NSString *scheme;
   while ((scheme = [e nextObject]) != nil) {
     const char *name = [scheme UTF8String];
-    if (g_hash_table_contains(GSWPE_schemesRegistered, name)) continue;
-    char *key = g_strdup(name);
+    char *key = g_strdup_printf("%p:%s", (void *)ctx, name);
+    if (g_hash_table_contains(GSWPE_schemesRegistered, key)) {
+      g_free(key);
+      continue;
+    }
     g_hash_table_insert(GSWPE_schemesRegistered, key, key);
     webkit_web_context_register_uri_scheme(ctx, name,
         GSWPE_OnSchemeRequest, NULL, NULL);
@@ -470,7 +478,9 @@ struct GSWPE_PendingEval {
   [_schemeHandlers release];
   _schemeHandlers = nil;
 
-  /* Frames that come from now on are dropped. */
+  /* Frames that come from now on are dropped.  The link is cut, and the
+   * view taken out of the scheme registry, before the view is released:
+   * WebKit may keep it, and call back, for a while after. */
   if (_exportLink != NULL) {
     _exportLink->owner = nil;
     _exportLink = NULL;
