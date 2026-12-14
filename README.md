@@ -162,6 +162,7 @@ Things that don't work yet and the reason:
 | EGL / dma‑buf rendering | Pages are drawn in software, for now by decision: see [`Documentation/Rendering.md`](Documentation/Rendering.md). | Needs a GPU machine |
 | `g_main_context` integration into `NSRunLoop` | 60 Hz `NSTimer` works fine; a pollfd‑driven version was tried but introduced WebKit IPC reply latency. | Open contribution |
 | Accessibility | Keyboard reading works; no screen reader: see [`Documentation/Accessibility.md`](Documentation/Accessibility.md). | Open contribution |
+| Which response a download came from | WPE 2.48 gives no link between a response decision and the download it starts: the download carries a new request object, and no ID. `WKWebView` matches by URL instead: each response answered Download goes to the first download of its URL, and responses still waiting are dropped when a new navigation starts or loading stops. If WebKit never starts a response's download (no case found yet: even a Download answered after a stop starts one) and the page then downloads the same URL from a link before navigating, that link's download is reported through `navigationResponse:didBecomeDownload:`. In tests, WebKit always reported a response's download before the next navigation started. | Needs a WPE API |
 | In‑window tab bar | Demo has `Cmd+N` for new window; full tabs UI is demo polish, not framework work. | Open contribution |
 
 Architectural details and per‑distro install notes:

@@ -181,6 +181,10 @@ static WKContentRuleList *gTestRules = nil;
             [t UTF8String],
             (int)[_webView isLoading]);
     fflush(stderr);
+  } else if ([cmd isEqualToString:@"STOP"]) {
+    [_webView stopLoading];
+    fprintf(stderr, "WKDEMO_ACK: STOP\n");
+    fflush(stderr);
   } else if ([cmd hasPrefix:@"BACKGROUND "]) {
     BOOL on = ![[cmd substringFromIndex:11] isEqualToString:@"off"];
     [_webView setValue:[NSNumber numberWithBool:on] forKey:@"drawsBackground"];
@@ -951,8 +955,9 @@ static NSString *WKDHex(NSBitmapImageRep *rep, NSInteger x, NSInteger y)
 }
 
 /* What WebKit can't show is downloaded.  Test mode logs each response
- * as WKDEMO_RESPONSE: main=<0|1> show=<0|1> <url>, and cancels a myapp:
- * response whose path is /cancel-response a moment later. */
+ * as WKDEMO_RESPONSE: main=<0|1> show=<0|1> <url>, cancels a myapp:
+ * response whose path is /cancel-response a moment later, and answers
+ * Download for a path ending /late.bin only after a second. */
 - (void)webView:(WKWebView *)webView
     decidePolicyForNavigationResponse:(WKNavigationResponse *)response
                       decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler
@@ -965,6 +970,17 @@ static NSString *WKDHex(NSBitmapImageRep *rep, NSInteger x, NSInteger y)
     return;
   }
   NSURL *u = [[response response] URL];
+  if ([[u path] hasSuffix:@"/late.bin"]) {
+    void (^late)(WKNavigationResponsePolicy) = [decisionHandler copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1000 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+      fprintf(stderr, "WKDEMO_RESPONSE_LATE: Download\n");
+      fflush(stderr);
+      late(WKNavigationResponsePolicyDownload);
+      [late release];
+    });
+    return;
+  }
   fprintf(stderr, "WKDEMO_RESPONSE: main=%d show=%d %s\n",
           [response isForMainFrame] ? 1 : 0, [response canShowMIMEType] ? 1 : 0,
           [[u absoluteString] UTF8String] ?: "");

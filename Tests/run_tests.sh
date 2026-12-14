@@ -1103,6 +1103,13 @@ class H(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.send_response(200)
+        if self.path == "/page2":
+            body = b"<a id=a href='/late.bin' download>x</a>"
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/page":
             body = b"<a id=a href='/link%20%C3%A9.txt' download>x</a>"
             self.send_header("Content-Type", "text/html")
@@ -1161,9 +1168,38 @@ PYEOF
   send_cmd "GOTO $base/page"
   wait_for "WKDEMO_LOADED: $base" 10
   eval_js "document.getElementById('a').click()" >/dev/null
-  wait_for "DOWNLOAD_STARTED: action" 10; sleep 1
-  assert_match "a download link becomes a download" "$(grep DOWNLOAD_STARTED "$TEST_LOG")" "action "
+  wait_for "DOWNLOAD_STARTED: action .*link" 10; sleep 1
+  assert_match "a download link becomes a download" "$(grep 'DOWNLOAD_STARTED: .*link' "$TEST_LOG")" "action "
   assert_eq "a name with a space and an accent" "$(size 'link é.txt')" "1000"
+
+  # A response's download reported after the next navigation started
+  # is still the response's.
+  send_cmd "GOTO $base/race.bin"
+  wait_for "WKDEMO_RESPONSE: .*race.bin" 10
+  send_cmd "GOTO $base/page2"
+  wait_for "WKDEMO_LOADED: $base/page2" 10; sleep 1
+  echo "  race: $(grep 'DOWNLOAD_STARTED: .*race.bin' "$TEST_LOG")"
+  assert_match "a download whose page was left at once is still the response's" \
+    "$(grep 'DOWNLOAD_STARTED: .*race.bin' "$TEST_LOG")" '^WKDEMO_DOWNLOAD_STARTED: response '
+
+  # A Download answered after the load was stopped, then a download of
+  # the same URL from a link: the link's is an action's.
+  send_cmd "GOTO $base/late.bin"
+  wait_for "WKDEMO_RESPONSE: .*late.bin" 10
+  send_cmd "STOP"
+  wait_for "WKDEMO_RESPONSE_LATE" 5; sleep 1
+  assert_match "a Download answered after a stop still starts, as the response's" \
+    "$(grep 'DOWNLOAD_STARTED: .*late.bin' "$TEST_LOG" || echo 'no download')" '^WKDEMO_DOWNLOAD_STARTED: response '
+
+  local before=$(grep -c 'DOWNLOAD_STARTED: .*late.bin' "$TEST_LOG")
+  send_cmd "GOTO $base/page2"
+  wait_for "WKDEMO_LOADED: $base/page2" 10
+  eval_js "document.getElementById('a').click()" >/dev/null
+  sleep 2
+  echo "  link: $(grep 'DOWNLOAD_STARTED: .*late.bin' "$TEST_LOG" | tail -n +$((before+1)))"
+  assert_match "the link's download of that URL is an action's" \
+    "$(grep 'DOWNLOAD_STARTED: .*late.bin' "$TEST_LOG" | tail -n +$((before+1)) | head -1)" \
+    '^WKDEMO_DOWNLOAD_STARTED: action '
 
   local ends=$(grep -cE 'DOWNLOAD_(FAILED|FINISHED)' "$TEST_LOG")
   send_cmd "GOTO $base/refuse.bin"

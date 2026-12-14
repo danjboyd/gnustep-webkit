@@ -112,7 +112,9 @@ static int GSWK_TraceEvents(void)
   WKNavigation *_currentNavigation;
   /* Responses answered Download whose downloads haven't started, oldest
    * first.  Each is used once, by the first download of its URL; the
-   * rest are dropped when a new navigation starts or loading stops. */
+   * rest are dropped when a new navigation starts or loading stops.
+   * By URL because WPE 2.48 gives nothing better: the download carries
+   * a new WebKitURIRequest and no ID.  See README, Limitations. */
   NSMutableArray *_downloadResponses;
   BOOL _tabBackwards;    /* -_leavePageIfTabbedOut: */
   int _tabChecks;
