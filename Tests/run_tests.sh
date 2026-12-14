@@ -1096,6 +1096,12 @@ test_downloads() {
 import http.server, sys, time
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/moved.bin":
+            self.send_response(302)
+            self.send_header("Location", "/redirected.bin")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         self.send_response(200)
         if self.path == "/page":
             body = b"<a id=a href='/link%20%C3%A9.txt' download>x</a>"
@@ -1141,6 +1147,12 @@ PYEOF
   wait_for "WKDEMO_DOWNLOAD_FAILED" 10
   assert_match "an existing file is not replaced" "$(cat "$TEST_LOG")" "DOWNLOAD_FAILED"
   assert_eq "a failure is not also a finish" "$(grep -c DOWNLOAD_FINISHED "$TEST_LOG")" "1"
+
+  send_cmd "GOTO $base/moved.bin"
+  wait_for "WKDEMO_DOWNLOAD_STARTED: .*redirected.bin|WKDEMO_DOWNLOAD_STARTED: .*moved.bin" 10
+  assert_match "a redirected response's download is still the response's" \
+    "$(grep 'DOWNLOAD_STARTED: .*\(moved\|redirected\).bin' "$TEST_LOG")" "^WKDEMO_DOWNLOAD_STARTED: response "
+  echo "  redirected: $(grep 'DOWNLOAD_STARTED: .*\(moved\|redirected\).bin' "$TEST_LOG")"
 
   send_cmd "GOTO $base/later.bin"
   wait_for "DOWNLOAD_NAME: later" 10; sleep 2
@@ -1666,6 +1678,42 @@ test_transparent_background() {
   teardown_demo
 }
 
+# =====================================================================
+# decidePolicyForNavigationResponse: a frame's response is marked main
+# or not, and a Cancel given after the call returns stops the load: the
+# page stays, and the app hears the provisional navigation failed.
+test_navigation_response() {
+  echo "[test_navigation_response]"
+  setup_demo navresp || return
+
+  send_cmd "GOTO myapp://resp/first"
+  if ! wait_for "WKDEMO_LOADED: myapp://resp/first" 10; then
+    echo "  first page never loaded"; FAIL=$((FAIL+1)); teardown_demo; return
+  fi
+  assert_match "the main frame's response is asked about, as main" \
+    "$(grep '^WKDEMO_RESPONSE: .*myapp://resp/first' "$TEST_LOG" | head -1)" \
+    '^WKDEMO_RESPONSE: main=1 show=1 myapp://resp/first$'
+
+  eval_js "var f=document.createElement('iframe');f.src='myapp://resp/frame';document.body.appendChild(f);1" >/dev/null
+  wait_for "WKDEMO_RESPONSE: .*myapp://resp/frame" 10
+  assert_match "a subframe's response is asked about, not as main" \
+    "$(grep '^WKDEMO_RESPONSE: .*myapp://resp/frame' "$TEST_LOG" | head -1)" \
+    '^WKDEMO_RESPONSE: main=0 show=1 myapp://resp/frame$'
+
+  send_cmd "GOTO myapp://resp/cancel-response"
+  wait_for "WKDEMO_FAIL: provisional" 10
+  assert_match "the cancelled response was asked about" \
+    "$(grep -c '^WKDEMO_RESPONSE: main=1 show=1 myapp://resp/cancel-response$' "$TEST_LOG")" '^1$'
+  assert_eq "the app hears the load was interrupted by policy (WebKitErrorDomain 102), as on macOS" \
+    "$(grep '^WKDEMO_FAIL: provisional' "$TEST_LOG" | head -1)" 'WKDEMO_FAIL: provisional WebKitErrorDomain 102'
+  sleep 0.5
+  assert_eq "the cancelled page never loads" \
+    "$(grep -c 'WKDEMO_LOADED: myapp://resp/cancel-response' "$TEST_LOG")" "0"
+  assert_match "the first page stays" "$(eval_js "location.href")" 'myapp://resp/first'
+
+  teardown_demo
+}
+
 # ---------- driver --------------------------------------------------
 
 TESTS="${1:-load drag_select resize_repaint paste \
@@ -1675,7 +1723,7 @@ TESTS="${1:-load drag_select resize_repaint paste \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \
               window_size_propagation promise_resolution dom_storage \
-              cookie_roundtrip snapshot frame_orientation transparent_background}"
+              cookie_roundtrip snapshot frame_orientation transparent_background navigation_response}"
 start_xvfb
 
 for t in $TESTS; do

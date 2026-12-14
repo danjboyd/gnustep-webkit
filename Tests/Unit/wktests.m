@@ -579,6 +579,10 @@ static void test_WKError_domain(void)
   EXPECT([WKErrorDomain isEqualToString:@"WKErrorDomain"], "domain string");
   /* Enum sanity-check */
   EXPECT(WKErrorUnknown == 1, "Unknown is 1");
+  EXPECT([WebKitErrorDomain isEqualToString:@"WebKitErrorDomain"], "WebKitErrorDomain string, as on macOS");
+  EXPECT(WebKitErrorCannotShowMIMEType == 100 && WebKitErrorCannotShowURL == 101
+         && WebKitErrorFrameLoadInterruptedByPolicyChange == 102,
+         "WebKitErrorDomain codes are macOS's");
   EXPECT(WKErrorJavaScriptExceptionOccurred == 4, "JS exception is 4");
 }
 

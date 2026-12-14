@@ -20,6 +20,7 @@
 
 #import <WebKit/WKFoundation.h>
 #import <WebKit/WKError.h>
+#import <WebKit/WebKitErrors.h>
 #import <WebKit/WKBackForwardListItem.h>
 #import <WebKit/WKBackForwardList.h>
 #import <WebKit/WKContentRuleListStore.h>

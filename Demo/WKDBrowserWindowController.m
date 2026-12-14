@@ -950,14 +950,36 @@ static NSString *WKDHex(NSBitmapImageRep *rep, NSInteger x, NSInteger y)
   decisionHandler(WKNavigationActionPolicyAllow);
 }
 
-/* What WebKit can't show is downloaded. */
+/* What WebKit can't show is downloaded.  Test mode logs each response
+ * as WKDEMO_RESPONSE: main=<0|1> show=<0|1> <url>, and cancels a myapp:
+ * response whose path is /cancel-response a moment later. */
 - (void)webView:(WKWebView *)webView
     decidePolicyForNavigationResponse:(WKNavigationResponse *)response
                       decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler
 {
   (void)webView;
-  decisionHandler([response canShowMIMEType] ? WKNavigationResponsePolicyAllow
-                                             : WKNavigationResponsePolicyDownload);
+  WKNavigationResponsePolicy policy = [response canShowMIMEType]
+      ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyDownload;
+  if (!_testMode) {
+    decisionHandler(policy);
+    return;
+  }
+  NSURL *u = [[response response] URL];
+  fprintf(stderr, "WKDEMO_RESPONSE: main=%d show=%d %s\n",
+          [response isForMainFrame] ? 1 : 0, [response canShowMIMEType] ? 1 : 0,
+          [[u absoluteString] UTF8String] ?: "");
+  fflush(stderr);
+  if ([[u scheme] isEqualToString:@"myapp"]
+      && [[u path] isEqualToString:@"/cancel-response"]) {
+    void (^handler)(WKNavigationResponsePolicy) = [decisionHandler copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+      handler(WKNavigationResponsePolicyCancel);
+      [handler release];
+    });
+    return;
+  }
+  decisionHandler(policy);
 }
 
 /* With no delegate set, a download asks where to save.  Test mode saves
@@ -1084,6 +1106,11 @@ static NSString *WKDHex(NSBitmapImageRep *rep, NSInteger x, NSInteger y)
     didFailProvisionalNavigation:(WKNavigation *)navigation
                        withError:(NSError *)error
 {
+  if (_testMode) {
+    fprintf(stderr, "WKDEMO_FAIL: provisional %s %ld\n",
+            [[error domain] UTF8String] ?: "", (long)[error code]);
+    fflush(stderr);
+  }
   [self webView:webView didFailNavigation:navigation withError:error];
 }
 

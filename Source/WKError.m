@@ -9,5 +9,7 @@
  */
 
 #import <WebKit/WKError.h>
+#import <WebKit/WebKitErrors.h>
 
 NSString * const WKErrorDomain = @"WKErrorDomain";
+NSString * const WebKitErrorDomain = @"WebKitErrorDomain";

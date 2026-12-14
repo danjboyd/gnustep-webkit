@@ -1617,6 +1617,15 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
   (void)backend;
   WKNavigationResponse *response = [_downloadResponse autorelease];
   _downloadResponse = nil;
+  /* Only the download of that response's URL is its download: WebKit
+   * may not have started one for it (a failed or stopped load), and the
+   * next download, from elsewhere, must not be taken for it. */
+  NSURL *responseURL = [[response response] URL];
+  NSURL *downloadURL = [[download originalRequest] URL];
+  if (response != nil && responseURL != nil
+      && ![[responseURL absoluteString] isEqualToString:[downloadURL absoluteString]]) {
+    response = nil;
+  }
   if (response != nil) {
     if ([_navigationDelegate respondsToSelector:
             @selector(webView:navigationResponse:didBecomeDownload:)]) {

@@ -36,6 +36,7 @@
  */
 
 #import "GSWebKitWPE.h"
+#import <WebKit/WebKitErrors.h>
 #import "GSWebKitBackend.h"
 #import "GSWebKitInternal.h"
 #import <WebKit/WKWebViewConfiguration.h>
@@ -1615,6 +1616,41 @@ GSWPE_OnDecidePolicy(WebKitWebView *view, WebKitPolicyDecision *decision,
   return TRUE;
 }
 
+/* WebKit's error as the domain and code Apple's WebKit gives for it.
+ * WPE's policy errors already use WebKitErrorDomain's numbers; the rest
+ * stay WKErrorUnknown. */
+static void
+GSWPE_ErrorDomainAndCode(const GError *err, NSString **domain, NSInteger *code)
+{
+  *domain = WKErrorDomain;
+  *code = WKErrorUnknown;
+  if (err == NULL) return;
+  if (err->domain == WEBKIT_POLICY_ERROR) {
+    switch (err->code) {
+      case WEBKIT_POLICY_ERROR_CANNOT_SHOW_MIME_TYPE:
+      case WEBKIT_POLICY_ERROR_CANNOT_SHOW_URI:
+      case WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE:
+      case WEBKIT_POLICY_ERROR_CANNOT_USE_RESTRICTED_PORT:
+        *domain = WebKitErrorDomain;
+        *code = err->code;
+        break;
+      default:
+        break;
+    }
+  } else if (err->domain == WEBKIT_NETWORK_ERROR) {
+    switch (err->code) {
+      case WEBKIT_NETWORK_ERROR_CANCELLED:
+        *domain = NSURLErrorDomain; *code = NSURLErrorCancelled; break;
+      case WEBKIT_NETWORK_ERROR_UNKNOWN_PROTOCOL:
+        *domain = NSURLErrorDomain; *code = NSURLErrorUnsupportedURL; break;
+      case WEBKIT_NETWORK_ERROR_FILE_DOES_NOT_EXIST:
+        *domain = NSURLErrorDomain; *code = NSURLErrorFileDoesNotExist; break;
+      default:
+        break;
+    }
+  }
+}
+
 static gboolean
 GSWPE_OnLoadFailed(WebKitWebView *view, WebKitLoadEvent ev,
                    const gchar *uri, GError *err, gpointer ud)
@@ -1639,9 +1675,10 @@ GSWPE_OnLoadFailed(WebKitWebView *view, WebKitLoadEvent ev,
       [info setObject:url forKey:NSURLErrorFailingURLErrorKey];
     }
   }
-  NSError *nserr = [NSError errorWithDomain:WKErrorDomain
-                                       code:WKErrorUnknown
-                                   userInfo:info];
+  NSString *domain;
+  NSInteger code;
+  GSWPE_ErrorDomainAndCode(err, &domain, &code);
+  NSError *nserr = [NSError errorWithDomain:domain code:code userInfo:info];
 
   BOOL provisional = (ev == WEBKIT_LOAD_STARTED || ev == WEBKIT_LOAD_REDIRECTED);
   if ([host respondsToSelector:@selector(backend:didFailNavigationWithError:provisional:)]) {
