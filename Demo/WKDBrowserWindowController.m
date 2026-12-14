@@ -181,6 +181,10 @@ static WKContentRuleList *gTestRules = nil;
             [t UTF8String],
             (int)[_webView isLoading]);
     fflush(stderr);
+  } else if ([cmd hasPrefix:@"BACKGROUND "]) {
+    BOOL on = ![[cmd substringFromIndex:11] isEqualToString:@"off"];
+    [_webView setValue:[NSNumber numberWithBool:on] forKey:@"drawsBackground"];
+    fprintf(stderr, "WKDEMO_ACK: BACKGROUND %s\n", on ? "on" : "off");
   } else if ([cmd hasPrefix:@"RESIZE "]) {
     int w = 0, h = 0;
     sscanf([[cmd substringFromIndex:7] UTF8String], "%d %d", &w, &h);

@@ -143,6 +143,12 @@ static int GSWK_TraceEvents(void)
   /* NO: the engine paints no background and the view is not opaque
    * (KVC drawsBackground, as on macOS). */
   BOOL _drawsBackground;
+
+  /* Without a background, frames are blended through this off-screen
+   * window, kept while the frame size stays the same: GNUstep's
+   * -drawInRect:...hints: would make a new window for every frame. */
+  NSCachedImageRep *_blendCache;
+  NSInteger _blendGState;
 }
 
 @synthesize configuration         = _configuration;
@@ -211,6 +217,7 @@ static int GSWK_TraceEvents(void)
     [_backend setHost:nil];
     [_backend shutdown];
   }
+  [self _dropBlendCache];
   [_backend release];
   [_configuration release];
   [_backForwardList release];
@@ -272,6 +279,7 @@ static int GSWK_TraceEvents(void)
   if (_drawsBackground == drawsBackground) return;
   _drawsBackground = drawsBackground;
   [_backend setDrawsBackground:drawsBackground];
+  if (drawsBackground) [self _dropBlendCache];
   [self setNeedsDisplay:YES];
 }
 
@@ -418,13 +426,52 @@ static int GSWK_TraceEvents(void)
   }
   /* Without a background the frame has transparent pixels: blend them
    * over what the superview drew instead of copying them in.  -draw
-   * can't: it always copies. */
-  [rep drawInRect:dst
-         fromRect:NSZeroRect
-        operation:NSCompositeSourceOver
-         fraction:1.0
-   respectFlipped:YES
-            hints:nil];
+   * can't (it always copies), so copy the frame into a kept off-screen
+   * window and blend from there. */
+  NSGraphicsContext *ctx = [NSGraphicsContext currentContext];
+  if (![ctx supportsDrawGState]) {
+    [rep drawInRect:dst
+           fromRect:NSZeroRect
+          operation:NSCompositeSourceOver
+           fraction:1.0
+     respectFlipped:YES
+              hints:nil];
+    return;
+  }
+  if (_blendCache == nil || !NSEqualSizes([_blendCache size], bs)) {
+    [self _dropBlendCache];
+    _blendCache = [[NSCachedImageRep alloc] initWithSize:bs
+                                                   depth:[[NSScreen mainScreen] depth]
+                                                separate:YES
+                                                   alpha:YES];
+    [[[_blendCache window] contentView] lockFocus];
+    _blendGState = [GSCurrentContext() GSDefineGState];
+    [[[_blendCache window] contentView] unlockFocus];
+  }
+  [[[_blendCache window] contentView] lockFocus];
+  [rep draw];   /* copies every pixel, alpha included */
+  [[[_blendCache window] contentView] unlockFocus];
+
+  /* The cache is not flipped and we are: put its top row at y = 0. */
+  [ctx saveGraphicsState];
+  NSAffineTransform *flip = [NSAffineTransform transform];
+  [flip translateXBy:0.0 yBy:bs.height];
+  [flip scaleXBy:1.0 yBy:-1.0];
+  [flip concat];
+  [ctx GSdraw:_blendGState
+      toPoint:NSZeroPoint
+     fromRect:NSMakeRect(0.0, 0.0, bs.width, bs.height)
+    operation:NSCompositeSourceOver
+     fraction:1.0];
+  [ctx restoreGraphicsState];
+}
+
+- (void)_dropBlendCache
+{
+  if (_blendCache == nil) return;
+  [GSCurrentContext() GSUndefineGState:_blendGState];
+  _blendGState = 0;
+  DESTROY(_blendCache);
 }
 
 

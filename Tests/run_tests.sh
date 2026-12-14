@@ -1598,17 +1598,24 @@ px = d[hs + ncol * 12:]
 if bpp not in (24, 32): print("bpp", bpp); sys.exit()
 n = bpp // 8
 big = order != 0
-rows = []
+def at(x, y):
+    o = y * bpl + x * n
+    return int.from_bytes(px[o:o + n], "big" if big else "little") & 0xffffff
+# The first row with a run of red: walk down its middle column.
 for y in range(ht):
-    line = px[y * bpl:(y + 1) * bpl]
-    r = b = 0
-    for x in range(0, w, 8):
-        v = int.from_bytes(line[x * n:x * n + n], "big" if big else "little") & 0xffffff
-        if v == 0xff0000: r += 1
-        elif v == 0x0000ff: b += 1
-    if r > 20: rows.append("red")
-    elif b > 20: rows.append("blue")
-print((rows[0] + " " + rows[-1]) if rows else "none")
+    xs = [x for x in range(0, w, 4) if at(x, y) == 0xff0000]
+    if len(xs) > 20: break
+else:
+    print("none"); sys.exit()
+x = xs[len(xs) // 2]
+runs = []
+for yy in range(y, ht):
+    c = at(x, yy)
+    if runs and runs[-1][0] == c: runs[-1][1] += 1
+    else: runs.append([c, 1])
+names = {0xff0000: "red", 0x0000ff: "blue"}
+out = [names.get(c, "%06x" % c) for c, k in runs if k >= 5][:3]
+print(" ".join(out))
 '
 }
 
@@ -1626,9 +1633,36 @@ test_frame_orientation() {
 
   local got
   got=$(xwd_colors)
-  echo "  top and bottom colour rows: $got"
-  assert_eq "page top (red) drawn above its bottom (blue)" "$got" "red blue"
+  echo "  colour runs down the page: $got"
+  assert_match "page top (red) drawn above its bottom (blue)" "$got" '^red blue'
 
+  teardown_demo
+}
+
+# Without a background, the page's transparent parts show the window
+# behind it, and its opaque parts are still the right way up.
+test_transparent_background() {
+  echo "[test_transparent_background]"
+  setup_demo transparent || return
+
+  send_cmd "BACKGROUND off"
+  local html='<!doctype html><html style="background:transparent"><body style="margin:0;background:transparent">
+<div style="height:150px;background:#f00"></div><div style="height:150px"></div>
+<div style="height:150px;background:#00f"></div></body></html>'
+  send_cmd "GOTO data:text/html;charset=utf-8,$(encode "$html")"
+  if ! wait_for "WKDEMO_LOADED:" 15; then
+    echo "  page never loaded"; FAIL=$((FAIL+1)); teardown_demo; return
+  fi
+  sleep 1
+
+  local got
+  got=$(xwd_colors)
+  echo "  colour runs down the page: $got"
+  assert_match "red, then the window behind (not white or black), then blue" \
+    "$got" '^red [0-9a-f]{6} blue$'
+  local gap; gap=$(echo "$got" | cut -d' ' -f2)
+  case "$gap" in ffffff|000000) gap="bad $gap" ;; *) gap=ok ;; esac
+  assert_eq "the gap is neither white nor black" "$gap" ok
   teardown_demo
 }
 
@@ -1641,7 +1675,7 @@ TESTS="${1:-load drag_select resize_repaint paste \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \
               window_size_propagation promise_resolution dom_storage \
-              cookie_roundtrip snapshot frame_orientation}"
+              cookie_roundtrip snapshot frame_orientation transparent_background}"
 start_xvfb
 
 for t in $TESTS; do

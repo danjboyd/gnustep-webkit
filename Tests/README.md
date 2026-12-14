@@ -105,6 +105,7 @@ stderr.  Commands:
 | `STATE` | dump view geometry + URL + title + loading flag | `WKDEMO_STATE: …` |
 | `RESIZE <w> <h>` | resize the demo window | `WKDEMO_ACK: RESIZE want=WxH got_win=… web=…` |
 | `WEBVIEW_RESIZE <w> <h>` | resize the WKWebView directly | `WKDEMO_ACK: WEBVIEW_RESIZE …` |
+| `BACKGROUND on\|off` | set the web view's `drawsBackground` | `WKDEMO_ACK: BACKGROUND on\|off` |
 | `COOKIE_SET name=value;.domain` | put a cookie in the store | `WKDEMO_ACK: COOKIE_SET` |
 | `COOKIE_LIST` | dump WKHTTPCookieStore contents | `WKDEMO_COOKIE_RESULT: name@domain=value,…` |
 | `SNAPSHOT` | call `takeSnapshotWithConfiguration:` | `WKDEMO_SNAPSHOT_RESULT: image:WxH` or `nil` / `error:…` |
