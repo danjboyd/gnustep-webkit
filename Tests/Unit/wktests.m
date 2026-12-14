@@ -628,6 +628,53 @@ static void test_WKFindResult(void)
   EXPECT(cls != nil, "class exists");
 }
 
+/* Apple's selector is findString:withConfiguration:completionHandler:;
+ * the earlier name must still work, by forwarding to it. */
+@interface _TestFindView : WKWebView
+{
+@public
+  int calls;
+  NSString *lastString;
+  WKFindConfiguration *lastConfig;
+}
+@end
+@implementation _TestFindView
+- (void)findString:(NSString *)string
+ withConfiguration:(WKFindConfiguration *)configuration
+ completionHandler:(void (^)(WKFindResult *))completionHandler
+{
+  calls++;
+  lastString = string;
+  lastConfig = configuration;
+  if (completionHandler) completionHandler(nil);
+}
+@end
+
+static void test_WKWebView_findSelectorNames(void)
+{
+  fprintf(stderr, "[WKWebView find selector names]\n");
+  EXPECT([WKWebView instancesRespondToSelector:
+           @selector(findString:withConfiguration:completionHandler:)],
+         "responds to Apple's findString:withConfiguration:completionHandler:");
+  EXPECT([WKWebView instancesRespondToSelector:
+           @selector(findString:configuration:completionHandler:)],
+         "still responds to the earlier findString:configuration:completionHandler:");
+
+  _TestFindView *v = [_TestFindView alloc];   /* deliberately leaked: never initialised */
+  WKFindConfiguration *fc = [[[WKFindConfiguration alloc] init] autorelease];
+  __block int handled = 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  [v findString:@"needle" configuration:fc completionHandler:^(WKFindResult *r) {
+    (void)r; handled++;
+  }];
+#pragma clang diagnostic pop
+  EXPECT(v->calls == 1, "earlier name forwards to Apple's");
+  EXPECT([v->lastString isEqualToString:@"needle"], "forwards the string");
+  EXPECT(v->lastConfig == fc, "forwards the configuration");
+  EXPECT(handled == 1, "forwards the completion handler");
+}
+
 static void test_WKUserScript_defaults(void)
 {
   fprintf(stderr, "[WKUserScript content world default]\n");
@@ -1079,6 +1126,7 @@ int main(int argc, const char *argv[])
   test_WKPDFConfiguration_copy();
   test_WKFindConfiguration_copy();
   test_WKFindResult();
+  test_WKWebView_findSelectorNames();
   test_WKUserScript_defaults();
   test_WKContentWorld_defaultClient();
   test_WKUserContentController_ruleList();

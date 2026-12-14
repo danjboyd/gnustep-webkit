@@ -255,7 +255,7 @@ static WKContentRuleList *gTestRules = nil;
     [cfg setCaseSensitive:[flags rangeOfString:@"c"].location != NSNotFound];
     [cfg setWraps:[flags rangeOfString:@"n"].location == NSNotFound];
     [_webView findString:text
-           configuration:cfg
+       withConfiguration:cfg
        completionHandler:^(WKFindResult *r) {
       fprintf(stderr, "WKDEMO_FIND_RESULT: found=%d\n", [r matchFound] ? 1 : 0);
       fflush(stderr);
@@ -718,7 +718,7 @@ static WKContentRuleList *gTestRules = nil;
   [cfg setBackwards:NO];
   [cfg setWraps:YES];
   [_webView findString:q
-         configuration:cfg
+     withConfiguration:cfg
      completionHandler:^(WKFindResult *r) {
     [_findStatus setStringValue:[r matchFound] ? @"Found" : @"Not found"];
   }];
@@ -733,7 +733,7 @@ static WKContentRuleList *gTestRules = nil;
   [cfg setBackwards:YES];
   [cfg setWraps:YES];
   [_webView findString:q
-         configuration:cfg
+     withConfiguration:cfg
      completionHandler:^(WKFindResult *r) {
     [_findStatus setStringValue:[r matchFound] ? @"Found" : @"Not found"];
   }];

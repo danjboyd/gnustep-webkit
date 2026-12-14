@@ -1477,6 +1477,15 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
      configuration:(WKFindConfiguration *)configuration
  completionHandler:(void (^)(WKFindResult *))completionHandler
 {
+  [self findString:string
+ withConfiguration:configuration
+ completionHandler:completionHandler];
+}
+
+- (void)findString:(NSString *)string
+ withConfiguration:(WKFindConfiguration *)configuration
+ completionHandler:(void (^)(WKFindResult *))completionHandler
+{
   BOOL backwards     = [configuration backwards];
   BOOL caseSensitive = [configuration caseSensitive];
   BOOL wraps         = (configuration != nil) ? [configuration wraps] : YES;
