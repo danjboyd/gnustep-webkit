@@ -1675,6 +1675,27 @@ test_transparent_background() {
   local gap; gap=$(echo "$got" | cut -d' ' -f2)
   case "$gap" in ffffff|000000) gap="bad $gap" ;; *) gap=ok ;; esac
   assert_eq "the gap is neither white nor black" "$gap" ok
+
+  # A new size makes a new blend cache; turning the background on drops
+  # it, and off again makes another.
+  send_cmd "RESIZE 900 650"
+  sleep 1
+  got=$(xwd_colors)
+  echo "  after a resize: $got"
+  assert_match "after a resize: red, the window behind, blue" "$got" '^red [0-9a-f]{6} blue$'
+  send_cmd "BACKGROUND on"
+  sleep 1
+  got=$(xwd_colors)
+  echo "  background on: $got"
+  assert_match "background on: the gap is the page's white" "$got" '^red ffffff blue$'
+  send_cmd "BACKGROUND off"
+  sleep 1
+  got=$(xwd_colors)
+  echo "  background off again: $got"
+  gap=$(echo "$got" | cut -d' ' -f2)
+  case "$gap" in ffffff|000000) gap="bad $gap" ;; *) gap=ok ;; esac
+  assert_match "background off again: red, gap, blue" "$got" '^red [0-9a-f]{6} blue$'
+  assert_eq "background off again: the gap is the window behind" "$gap" ok
   teardown_demo
 }
 
@@ -1714,6 +1735,44 @@ test_navigation_response() {
   teardown_demo
 }
 
+# =====================================================================
+# Drawing frames makes no X windows: GNUstep's -drawInRect:...hints:
+# makes one per frame, and that is slow on a real display.  Counts
+# XCreateWindow calls with an LD_PRELOAD shim during a CSS animation,
+# with and without a background, and across a resize and background
+# toggles (which may make one cache window each).
+test_draw_windows() {
+  echo "[test_draw_windows]"
+  local shim="$TMP/xcw.so" cc="${CC:-cc}"
+  if ! "$cc" -shared -fPIC -o "$shim" "$REPO/Tests/Support/xcreatewindow-count.c" -ldl 2>/dev/null; then
+    echo "  SKIP: can't build the XCreateWindow shim with $cc"; return
+  fi
+  LD_PRELOAD="$shim" setup_demo drawwin || return
+  local html='<!doctype html><html style="background:transparent"><body style="margin:0;background:transparent">
+<style>@keyframes m{from{margin-left:0}to{margin-left:300px}}</style>
+<div style="height:150px;width:200px;background:#f00;animation:m 0.5s infinite alternate"></div></body></html>'
+  send_cmd "GOTO data:text/html;charset=utf-8,$(encode "$html")"
+  wait_for "WKDEMO_LOADED:" 15
+  sleep 1
+  count() { grep -c XCW_COUNT "$TEST_LOG"; }
+  local a b
+  a=$(count); sleep 2; b=$(count)
+  assert_eq "with a background, 2 s of animation make no windows" "$((b-a))" 0
+  send_cmd "BACKGROUND off"; sleep 1
+  a=$(count); sleep 2; b=$(count)
+  assert_eq "without one, 2 s of animation make no windows" "$((b-a))" 0
+  a=$(count)
+  send_cmd "RESIZE 900 650"; sleep 1
+  send_cmd "BACKGROUND on"; sleep 1
+  send_cmd "BACKGROUND off"; sleep 1
+  b=$(count)
+  echo "  resize and background toggles: $((b-a)) windows"
+  assert_match "a resize and toggles make at most one window each" "$((b-a))" '^[0-3]$'
+  a=$(count); sleep 2; b=$(count)
+  assert_eq "after them, 2 s of animation make no windows" "$((b-a))" 0
+  teardown_demo
+}
+
 # ---------- driver --------------------------------------------------
 
 TESTS="${1:-load drag_select resize_repaint paste \
@@ -1723,7 +1782,7 @@ TESTS="${1:-load drag_select resize_repaint paste \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \
               window_size_propagation promise_resolution dom_storage \
-              cookie_roundtrip snapshot frame_orientation transparent_background navigation_response}"
+              cookie_roundtrip snapshot frame_orientation transparent_background navigation_response draw_windows}"
 start_xvfb
 
 for t in $TESTS; do

@@ -110,7 +110,10 @@ static int GSWK_TraceEvents(void)
   /* In-flight navigation token; returned from load... and threaded
    * through delegate callbacks. */
   WKNavigation *_currentNavigation;
-  WKNavigationResponse *_downloadResponse;   /* answered Download; its download is about to start */
+  /* Responses answered Download whose downloads haven't started, oldest
+   * first.  Each is used once, by the first download of its URL; the
+   * rest are dropped when a new navigation starts or loading stops. */
+  NSMutableArray *_downloadResponses;
   BOOL _tabBackwards;    /* -_leavePageIfTabbedOut: */
   int _tabChecks;
   NSUInteger _tabOperation;   /* which Tab; a late answer about an earlier one is ignored */
@@ -149,6 +152,12 @@ static int GSWK_TraceEvents(void)
    * -drawInRect:...hints: would make a new window for every frame. */
   NSCachedImageRep *_blendCache;
   NSInteger _blendGState;
+  /* The context that defined _blendGState: the cache window's.  The
+   * gstate is undefined through it, whatever context is current (none,
+   * in -dealloc).  GNUstep's backends keep gstates per context class,
+   * so it can be drawn from in any context of that class: the view's
+   * window has its own context of the same class. */
+  NSGraphicsContext *_blendContext;
 }
 
 @synthesize configuration         = _configuration;
@@ -225,7 +234,7 @@ static int GSWK_TraceEvents(void)
   [_currentTitle release];
   [_customUserAgent release];
   [_currentNavigation release];
-  [_downloadResponse release];
+  [_downloadResponses release];
   if (_hasTrackingTag) {
     [self removeTrackingRect:_trackingTag];
     _hasTrackingTag = NO;
@@ -429,7 +438,32 @@ static int GSWK_TraceEvents(void)
    * can't (it always copies), so copy the frame into a kept off-screen
    * window and blend from there. */
   NSGraphicsContext *ctx = [NSGraphicsContext currentContext];
-  if (![ctx supportsDrawGState]) {
+  if (_blendCache != nil
+      && (!NSEqualSizes([_blendCache size], bs)
+          || [ctx class] != [_blendContext class])) {
+    [self _dropBlendCache];
+  }
+  if (_blendCache == nil && [ctx supportsDrawGState]) {
+    NSCachedImageRep *cache =
+        [[NSCachedImageRep alloc] initWithSize:bs
+                                         depth:[[NSScreen mainScreen] depth]
+                                      separate:YES
+                                         alpha:YES];
+    /* A gstate can be drawn from only in a context of the class that
+     * defined it.  If the view is drawing elsewhere (printing, say),
+     * blend the slow way. */
+    if ([[[cache window] graphicsContext] class] == [ctx class]) {
+      _blendCache = cache;
+      [[[_blendCache window] contentView] lockFocus];
+      _blendContext = [GSCurrentContext() retain];
+      _blendGState = [_blendContext GSDefineGState];   /* 0: failed */
+      [[[_blendCache window] contentView] unlockFocus];
+      if (_blendGState == 0) [self _dropBlendCache];
+    } else {
+      [cache release];
+    }
+  }
+  if (_blendCache == nil) {
     [rep drawInRect:dst
            fromRect:NSZeroRect
           operation:NSCompositeSourceOver
@@ -437,16 +471,6 @@ static int GSWK_TraceEvents(void)
      respectFlipped:YES
               hints:nil];
     return;
-  }
-  if (_blendCache == nil || !NSEqualSizes([_blendCache size], bs)) {
-    [self _dropBlendCache];
-    _blendCache = [[NSCachedImageRep alloc] initWithSize:bs
-                                                   depth:[[NSScreen mainScreen] depth]
-                                                separate:YES
-                                                   alpha:YES];
-    [[[_blendCache window] contentView] lockFocus];
-    _blendGState = [GSCurrentContext() GSDefineGState];
-    [[[_blendCache window] contentView] unlockFocus];
   }
   [[[_blendCache window] contentView] lockFocus];
   [rep draw];   /* copies every pixel, alpha included */
@@ -469,8 +493,11 @@ static int GSWK_TraceEvents(void)
 - (void)_dropBlendCache
 {
   if (_blendCache == nil) return;
-  [GSCurrentContext() GSUndefineGState:_blendGState];
+  if (_blendContext != nil && _blendGState != 0) {
+    [_blendContext GSUndefineGState:_blendGState];
+  }
   _blendGState = 0;
+  DESTROY(_blendContext);
   DESTROY(_blendCache);
 }
 
@@ -1286,6 +1313,7 @@ static NSString *GSWK_PlainString(id string)
 
 - (void)stopLoading
 {
+  [_downloadResponses removeAllObjects];
   [_backend stopLoading];
 }
 
@@ -1604,9 +1632,12 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
       decidePolicyForNavigationResponse:nr
                         decisionHandler:^(WKNavigationResponsePolicy policy) {
     if (policy == WKNavigationResponsePolicyDownload) {
-      /* The next download to start is this response's. */
-      [_downloadResponse release];
-      _downloadResponse = [nr retain];
+      /* WebKit reports this response's download later, sometimes after
+       * the load has failed: keep the response until then. */
+      if (_downloadResponses == nil) {
+        _downloadResponses = [[NSMutableArray alloc] init];
+      }
+      [_downloadResponses addObject:nr];
     }
     decide(policy);
   }];
@@ -1615,16 +1646,19 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
 - (void)backend:(GSWebKitBackend *)backend didStartDownload:(WKDownload *)download
 {
   (void)backend;
-  WKNavigationResponse *response = [_downloadResponse autorelease];
-  _downloadResponse = nil;
-  /* Only the download of that response's URL is its download: WebKit
-   * may not have started one for it (a failed or stopped load), and the
-   * next download, from elsewhere, must not be taken for it. */
-  NSURL *responseURL = [[response response] URL];
-  NSURL *downloadURL = [[download originalRequest] URL];
-  if (response != nil && responseURL != nil
-      && ![[responseURL absoluteString] isEqualToString:[downloadURL absoluteString]]) {
-    response = nil;
+  /* The oldest waiting response for this URL is this download's.  A
+   * download that matches none (a link's download attribute, or
+   * -startDownloadUsingRequest:) came from an action. */
+  NSString *downloadURL = [[[download originalRequest] URL] absoluteString];
+  WKNavigationResponse *response = nil;
+  NSUInteger i, n = [_downloadResponses count];
+  for (i = 0; i < n; i++) {
+    WKNavigationResponse *r = [_downloadResponses objectAtIndex:i];
+    if ([[[[r response] URL] absoluteString] isEqualToString:downloadURL]) {
+      response = [[r retain] autorelease];
+      [_downloadResponses removeObjectAtIndex:i];
+      break;
+    }
   }
   if (response != nil) {
     if ([_navigationDelegate respondsToSelector:
@@ -1666,6 +1700,9 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
 - (void)backendDidStartProvisionalNavigation:(GSWebKitBackend *)backend
 {
   (void)backend;
+  /* A response from an earlier navigation that never became a download
+   * won't: don't let a later download of its URL claim it. */
+  [_downloadResponses removeAllObjects];
   if ([_navigationDelegate respondsToSelector:
           @selector(webView:didStartProvisionalNavigation:)]) {
     [_navigationDelegate webView:self

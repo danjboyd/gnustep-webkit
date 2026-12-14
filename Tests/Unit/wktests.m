@@ -679,6 +679,122 @@ static void test_WKWebView_findSelectorNames(void)
   EXPECT(handled == 1, "forwards the completion handler");
 }
 
+/* Which download belongs to which response.  The host methods the
+ * engine calls, declared here as the backend sees them. */
+@interface WKWebView (TestDownloadHost)
+- (void)backend:(id)backend
+    decidePolicyForResponse:(NSURLResponse *)response
+                  mainFrame:(BOOL)mainFrame
+            canShowMIMEType:(BOOL)canShow
+                   decision:(void (^)(NSInteger policy))decide;
+- (void)backend:(id)backend didStartDownload:(WKDownload *)download;
+- (void)backendDidStartProvisionalNavigation:(id)backend;
+@end
+@interface WKDownload (TestInit)
+- (instancetype)_initWithEngineHandle:(id)handle
+                              request:(NSURLRequest *)request
+                              webView:(WKWebView *)webView;
+@end
+
+@interface _TestDownloadDelegate : NSObject <WKNavigationDelegate>
+{
+@public
+  NSMutableArray *log;   /* "response <url> <n>" or "action <url>" */
+  NSMutableArray *responses;
+}
+@end
+@implementation _TestDownloadDelegate
+- (void)webView:(WKWebView *)w
+    decidePolicyForNavigationResponse:(WKNavigationResponse *)r
+                      decisionHandler:(void (^)(WKNavigationResponsePolicy))h
+{
+  (void)w;
+  [responses addObject:r];
+  h(WKNavigationResponsePolicyDownload);
+}
+- (void)webView:(WKWebView *)w navigationResponse:(WKNavigationResponse *)r
+    didBecomeDownload:(WKDownload *)d
+{
+  (void)w;
+  [log addObject:[NSString stringWithFormat:@"response %@ %lu",
+      [[[d originalRequest] URL] absoluteString],
+      (unsigned long)[responses indexOfObjectIdenticalTo:r]]];
+}
+- (void)webView:(WKWebView *)w navigationAction:(WKNavigationAction *)a
+    didBecomeDownload:(WKDownload *)d
+{
+  (void)w; (void)a;
+  [log addObject:[NSString stringWithFormat:@"action %@",
+      [[[d originalRequest] URL] absoluteString]]];
+}
+@end
+
+static void download_decide(WKWebView *v, NSString *url)
+{
+  NSURLResponse *resp = [[[NSURLResponse alloc]
+      initWithURL:[NSURL URLWithString:url] MIMEType:@"application/octet-stream"
+      expectedContentLength:1 textEncodingName:nil] autorelease];
+  [v backend:nil decidePolicyForResponse:resp mainFrame:YES canShowMIMEType:NO
+    decision:^(NSInteger policy) { (void)policy; }];
+}
+
+static void download_start(WKWebView *v, NSString *url)
+{
+  NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
+  WKDownload *d = [[[WKDownload alloc] _initWithEngineHandle:nil request:req
+                                                     webView:v] autorelease];
+  [v backend:nil didStartDownload:d];
+}
+
+static void test_WKWebView_downloadResponseMatching(void)
+{
+  fprintf(stderr, "[WKWebView download/response matching]\n");
+  _TestDownloadDelegate *dl = [[[_TestDownloadDelegate alloc] init] autorelease];
+  dl->log = [NSMutableArray array];
+  dl->responses = [NSMutableArray array];
+  WKWebView *v = [WKWebView alloc];   /* deliberately leaked: never initialised */
+  [v setNavigationDelegate:dl];
+
+  /* Two responses for the same URL, then their two downloads. */
+  download_decide(v, @"http://h/a.bin");
+  download_decide(v, @"http://h/a.bin");
+  download_start(v, @"http://h/a.bin");
+  download_start(v, @"http://h/a.bin");
+  EXPECT([dl->log count] == 2
+         && [[dl->log objectAtIndex:0] isEqualToString:@"response http://h/a.bin 0"]
+         && [[dl->log objectAtIndex:1] isEqualToString:@"response http://h/a.bin 1"],
+         "repeated same-URL downloads each get their own response, in order");
+
+  /* A third download of that URL has no response left. */
+  download_start(v, @"http://h/a.bin");
+  EXPECT([[dl->log lastObject] isEqualToString:@"action http://h/a.bin"],
+         "a response is used only once");
+
+  /* A response whose download never started is dropped when the next
+   * navigation starts. */
+  download_decide(v, @"http://h/b.bin");
+  [v backendDidStartProvisionalNavigation:nil];
+  download_start(v, @"http://h/b.bin");
+  EXPECT([[dl->log lastObject] isEqualToString:@"action http://h/b.bin"],
+         "a new navigation drops a response that never became a download");
+
+  /* ... and when loading is stopped. */
+  download_decide(v, @"http://h/c.bin");
+  [v stopLoading];
+  download_start(v, @"http://h/c.bin");
+  EXPECT([[dl->log lastObject] isEqualToString:@"action http://h/c.bin"],
+         "stopping drops a response that never became a download");
+
+  /* Another URL's download doesn't take a waiting response. */
+  download_decide(v, @"http://h/d.bin");
+  download_start(v, @"http://h/e.bin");
+  download_start(v, @"http://h/d.bin");
+  EXPECT([[dl->log objectAtIndex:[dl->log count] - 2] isEqualToString:@"action http://h/e.bin"]
+         && [[dl->log lastObject] hasPrefix:@"response http://h/d.bin "],
+         "a download of another URL leaves the waiting response alone");
+  [v setNavigationDelegate:nil];
+}
+
 static void test_WKUserScript_defaults(void)
 {
   fprintf(stderr, "[WKUserScript content world default]\n");
@@ -1131,6 +1247,7 @@ int main(int argc, const char *argv[])
   test_WKFindConfiguration_copy();
   test_WKFindResult();
   test_WKWebView_findSelectorNames();
+  test_WKWebView_downloadResponseMatching();
   test_WKUserScript_defaults();
   test_WKContentWorld_defaultClient();
   test_WKUserContentController_ruleList();
