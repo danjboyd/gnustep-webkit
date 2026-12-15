@@ -4,6 +4,7 @@
  */
 
 #import "WKDBrowserWindowController.h"
+#include <dispatch/dispatch.h>
 
 @implementation _WKDAppSchemeHandler
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id <WKURLSchemeTask>)task
@@ -679,6 +680,41 @@
 
 
 /* -------------------------------------------- WKNavigationDelegate */
+
+/* Everything is allowed, except in test mode a myapp: URL whose path
+ * is /cancel-me, which is cancelled a moment later.  (Matched by scheme
+ * and path, not substring: a data: page carrying such a link has
+ * "cancel-me" in its own URL.)  That exercises a
+ * decision made after the call returns, as a real host (Mail handing a
+ * link to the browser) may do.  Test mode logs each request as
+ * WKDEMO_POLICY: <WKNavigationType> <url> newwindow=<0|1>. */
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationAction:(WKNavigationAction *)action
+                    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler
+{
+  (void)webView;
+  NSString *url = [[[action request] URL] absoluteString];
+  if (!_testMode) {
+    decisionHandler(WKNavigationActionPolicyAllow);
+    return;
+  }
+  fprintf(stderr, "WKDEMO_POLICY: %ld %s newwindow=%d\n",
+          (long)[action navigationType], [url UTF8String] ?: "",
+          [action targetFrame] == nil ? 1 : 0);
+  fflush(stderr);
+  NSURL *u = [[action request] URL];
+  if ([[u scheme] isEqualToString:@"myapp"]
+      && [[u path] isEqualToString:@"/cancel-me"]) {
+    void (^handler)(WKNavigationActionPolicy) = [decisionHandler copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+      handler(WKNavigationActionPolicyCancel);
+      [handler release];
+    });
+    return;
+  }
+  decisionHandler(WKNavigationActionPolicyAllow);
+}
 
 - (void)webView:(WKWebView *)webView
     didStartProvisionalNavigation:(WKNavigation *)navigation

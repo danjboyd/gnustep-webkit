@@ -45,6 +45,20 @@
     didFailNavigationWithError:(NSError *)error
                    provisional:(BOOL)provisional;
 
+/* Navigation policy.  The engine asks before it starts a navigation
+ * (a link click, a form, back/forward, a reload, a load the host
+ * started, or a request for a new window).  The host calls decide
+ * exactly once, now or later: YES lets it go ahead, NO cancels it.
+ * type is a WKNavigationType.  The backend asks only when
+ * -backendWantsNavigationPolicy: says YES, so a host with no policy
+ * delegate costs nothing. */
+- (BOOL)backendWantsNavigationPolicy:(GSWebKitBackend *)backend;
+- (void)backend:(GSWebKitBackend *)backend
+    decidePolicyForNavigationToURL:(NSURL *)url
+                    navigationType:(NSInteger)type
+                       isNewWindow:(BOOL)isNewWindow
+                          decision:(void (^)(BOOL allow))decide;
+
 /* Property changes. */
 - (void)backend:(GSWebKitBackend *)backend didChangeTitle:(NSString *)title;
 - (void)backend:(GSWebKitBackend *)backend didChangeURL:(NSURL *)url;
@@ -165,6 +179,14 @@ typedef NS_ENUM(NSInteger, GSWebKitPointerEventType) {
      forMainFrameOnly:(BOOL)mainFrameOnly;
 - (void)registerScriptMessageHandlerName:(NSString *)name;
 - (void)unregisterScriptMessageHandlerName:(NSString *)name;
+/* Replace the engine's content filters with these WKContentRuleLists
+ * (WKUserContentController add/remove at run time).  Takes effect for
+ * the next load. */
+- (void)setContentRuleLists:(NSArray *)ruleLists;
+
+/* NO paints nothing behind the page, so a page without its own
+ * background shows what is behind the view. */
+- (void)setDrawsBackground:(BOOL)drawsBackground;
 
 /* Properties. */
 - (NSString *)currentTitle;
