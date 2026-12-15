@@ -16,7 +16,32 @@ REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "${GNUSTEP_SH:-/usr/GNUstep/System/Library/Makefiles/GNUstep.sh}"
 set -u
 
-XDISP=":99"
+# ---------- isolation guard ------------------------------------------
+#
+# These tests start an X server, gpbs, the demo and WebKit's helper
+# processes, and GNUstep writes user defaults.  On a shared host that must
+# not touch anyone else's processes or the real ~/GNUstep, so the suite
+# only runs inside Tests/run_isolated.sh: a private PID namespace (every
+# helper dies with it), a private /tmp, a disposable GNUstep home and a
+# private display.  Anything else exits 2 without starting a process.
+isolation_refused() { echo "ISOLATION MISSING: $*"; echo "Run the suite through Tests/run_isolated.sh."; exit 2; }
+[ -n "${WKTEST_ISOLATED:-}" ] || isolation_refused "not started by Tests/run_isolated.sh"
+# Both PID namespace ids must be present and well formed ("pid:[N]") before
+# they are compared; a missing or unreadable id is a refusal, not a pass.
+WKTEST_OWN_PIDNS=$(readlink /proc/self/ns/pid 2>/dev/null)
+pidns_ok() { [[ "$1" =~ ^pid:\[[0-9]+\]$ ]]; }
+pidns_ok "${WKTEST_HOST_PIDNS:-}" || isolation_refused "host PID namespace id missing or malformed (${WKTEST_HOST_PIDNS:-unset})"
+pidns_ok "$WKTEST_OWN_PIDNS" || isolation_refused "cannot read this process's PID namespace id (${WKTEST_OWN_PIDNS:-empty})"
+[ "$WKTEST_OWN_PIDNS" != "$WKTEST_HOST_PIDNS" ] || isolation_refused "not in a private PID namespace"
+WKTEST_GS_HOME=$(gspath user 2>/dev/null)
+grep -Fxq -- "$WKTEST_ISOLATED" "$WKTEST_GS_HOME/.wktest-home" 2>/dev/null \
+  || isolation_refused "GNUstep's home ($WKTEST_GS_HOME) is not the disposable home"
+case "$(gspath defaults 2>/dev/null)/" in "$WKTEST_GS_HOME"/*) ;; *) isolation_refused "GNUstep defaults are outside the disposable home";; esac
+[ -z "${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-}" ] || isolation_refused "WebKit's sandbox is disabled"
+
+XDISP=""
+XVFB_PID=0
+GPBS_PID=0
 TMP=$(mktemp -d /tmp/wkdemo-tests.XXXXXX)
 
 PASS=0
@@ -26,15 +51,28 @@ TEST_PID=0
 TEST_LOG=""
 TEST_FIFO=""
 
+# Process ids of every descendant of $1 (the demo's WebKit helpers run
+# under bwrap, two or three levels down).
+descendants() {
+  ps -e -o pid=,ppid= | awk -v root="$1" '
+    { parent[$1] = $2 }
+    END { for (p in parent) { q = p; for (h = 0; h < 64 && q > 1; h++) { q = parent[q]; if (q == root) { print p; break } } } }'
+}
+
+# Kill the demo and everything it started, and nothing else.
+kill_demo_tree() {
+  local pid=$1 kids
+  [ "$pid" -ne 0 ] || return 0
+  kids=$(descendants "$pid")
+  kill -9 "$pid" $kids 2>/dev/null
+  wait "$pid" 2>/dev/null
+}
+
 cleanup() {
-  if [ "$TEST_PID" -ne 0 ]; then
-    kill -9 "$TEST_PID" 2>/dev/null
-  fi
+  kill_demo_tree "$TEST_PID"
   exec 9>&- 2>/dev/null
-  pkill -9 WebKitDemo 2>/dev/null
-  pkill -9 WPEWebProcess 2>/dev/null
-  pkill -9 WebKitNetworkProcess 2>/dev/null
-  pkill -9 -f "Xvfb $XDISP" 2>/dev/null
+  [ "$GPBS_PID" -ne 0 ] && kill -9 "$GPBS_PID" 2>/dev/null
+  [ "$XVFB_PID" -ne 0 ] && kill -9 "$XVFB_PID" 2>/dev/null
   if [ -n "${WKDEMO_KEEP_LOGS:-}" ]; then
     echo "logs preserved at $TMP"
   else
@@ -47,10 +85,13 @@ trap cleanup EXIT
 # ---------- Xvfb -----------------------------------------------------
 
 start_xvfb() {
-  pkill -9 -f "Xvfb $XDISP" 2>/dev/null
-  pkill -9 -f "gpbs" 2>/dev/null
-  sleep 0.3
-  Xvfb $XDISP -screen 0 1280x900x24 >/dev/null 2>&1 &
+  # Xvfb picks a free display number itself; no fixed :99 to collide on.
+  mkfifo "$TMP/displayfd"
+  Xvfb -displayfd 3 -screen 0 1280x900x24 -nolisten tcp 3>"$TMP/displayfd" >/dev/null 2>&1 &
+  XVFB_PID=$!
+  local dn
+  read -r -t 10 dn <"$TMP/displayfd" || { echo "Xvfb didn't start"; exit 1; }
+  XDISP=":$dn"
   local i=0
   while ! xdpyinfo -display $XDISP >/dev/null 2>&1; do
     sleep 0.1
@@ -60,6 +101,7 @@ start_xvfb() {
   # gpbs (GNUstep Pasteboard Server) must be running for NSPasteboard
   # to work.  Start it bound to our Xvfb display.
   DISPLAY=$XDISP gpbs >/dev/null 2>&1 &
+  GPBS_PID=$!
   sleep 0.5
 }
 
@@ -98,6 +140,8 @@ setup_demo() {
 
 teardown_demo() {
   if [ "$TEST_PID" -ne 0 ]; then
+    local kids
+    kids=$(descendants "$TEST_PID")
     send_cmd "QUIT"
     # Give the app a moment to terminate normally, then escalate.
     local i=0
@@ -105,13 +149,12 @@ teardown_demo() {
       sleep 0.1
       i=$((i+1))
     done
-    kill -9 "$TEST_PID" 2>/dev/null
-    wait "$TEST_PID" 2>/dev/null
+    kill_demo_tree "$TEST_PID"
+    # Helpers the demo started that outlived it (reparented by now).
+    kill -9 $kids 2>/dev/null
   fi
   exec 9>&- 2>/dev/null
   TEST_PID=0
-  pkill -9 WPEWebProcess 2>/dev/null
-  pkill -9 WebKitNetworkProcess 2>/dev/null
 }
 
 send_cmd() {
@@ -1633,8 +1676,7 @@ test_javascript_types() {
 }
 
 
-# =====================================================================
-# The frame must reach the screen the right way up: the page's top
+# ==============================================================# The frame must reach the screen the right way up: the page's top
 # (red) above its bottom (blue).  Reads the screen with xwd.
 xwd_colors() {
   xwd -root -silent -display $XDISP | python3 -c '
@@ -1808,6 +1850,28 @@ test_draw_windows() {
   assert_eq "after them, 2 s of animation make no windows" "$((b-a))" 0
   teardown_demo
 }
+# ---------- self-test fixtures (Tests/run_isolated.sh --self-test) --
+
+if [ -n "${WKTEST_SELFTEST:-}" ]; then
+  # A test that must fail, with the demo and its helpers running.
+  test_selftest_fail() {
+    echo "[test_selftest_fail]"
+    setup_demo stfail || return
+    send_cmd "GOTO data:text/html,$(encode '<title>x</title>')"
+    wait_for "WKDEMO_LOADED:" 10
+    assert_eq "deliberate failure" "$(eval_js "1+1")" "number 3"
+    teardown_demo
+  }
+  # A test that hangs with the demo and its helpers running.
+  test_selftest_hang() {
+    echo "[test_selftest_hang]"
+    setup_demo sthang || return
+    send_cmd "GOTO data:text/html,$(encode '<title>x</title>')"
+    wait_for "WKDEMO_LOADED:" 10
+    echo "WKTEST_SELFTEST_HANGING"
+    sleep 600
+  }
+fi
 
 # ---------- driver --------------------------------------------------
 
