@@ -86,6 +86,11 @@
 
 @interface WKWebsiteDataStore ()
 - (instancetype)_initPersistent:(BOOL)persistent;
+/* The WebKitNetworkSession behind this store (unowned): the default
+ * session for a persistent store, and this store's own ephemeral
+ * session (webkit_network_session_new_ephemeral, created on first use)
+ * for a non-persistent one. */
+- (void *)_networkSession;
 @end
 
 #import <WebKit/WKWebViewConfiguration.h>

@@ -54,6 +54,11 @@
                      forMainFrame:(BOOL)forMainFrame
                   canShowMIMEType:(BOOL)canShow;
 @end
+@interface WKWebsiteDataStore (_Test)
+- (void *)_networkSession;
+@end
+/* WPE's own answer, not ours: is this session in memory only? */
+extern int webkit_network_session_is_ephemeral(void *session);
 @interface WKScriptMessage (_Test)
 - (instancetype)_initWithName:(NSString *)name
                          body:(id)body
@@ -295,6 +300,24 @@ static void test_WKWebsiteDataStore_cookieStore(void)
       [[WKWebsiteDataStore defaultDataStore] httpCookieStore];
   EXPECT(cs1 != nil, "cookie store exists");
   EXPECT(cs1 == cs2, "cookie store is cached on the data store");
+}
+
+static void test_WKWebsiteDataStore_ephemeralSession(void)
+{
+  fprintf(stderr, "[WKWebsiteDataStore network session]\n");
+  WKWebsiteDataStore *def = [WKWebsiteDataStore defaultDataStore];
+  WKWebsiteDataStore *eph = [WKWebsiteDataStore nonPersistentDataStore];
+  WKWebsiteDataStore *eph2 = [WKWebsiteDataStore nonPersistentDataStore];
+  void *ds = [def _networkSession];
+  void *es = [eph _networkSession];
+  EXPECT(ds != NULL, "default store has a session");
+  EXPECT(webkit_network_session_is_ephemeral(ds) == 0, "default session is persistent");
+  EXPECT(es != NULL, "nonPersistent store has a session");
+  EXPECT(es != ds, "nonPersistent store doesn't use the default session");
+  EXPECT(webkit_network_session_is_ephemeral(es) != 0, "nonPersistent session is ephemeral (in memory only)");
+  EXPECT([eph _networkSession] == es, "the session is kept on the store");
+  EXPECT([eph2 _networkSession] != es, "each nonPersistent store has its own session");
+  EXPECT([eph httpCookieStore] != [def httpCookieStore], "nonPersistent cookie store is its own");
 }
 
 static void test_WKProcessPool(void)
@@ -580,6 +603,7 @@ int main(int argc, const char *argv[])
   test_WKPreferences_mutations();
   test_WKWebsiteDataStore();
   test_WKWebsiteDataStore_cookieStore();
+  test_WKWebsiteDataStore_ephemeralSession();
   test_WKProcessPool();
   test_WKSecurityOrigin();
   test_WKFrameInfo();

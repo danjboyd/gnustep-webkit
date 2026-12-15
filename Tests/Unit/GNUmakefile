@@ -9,7 +9,7 @@ GNUSTEP_SYSTEM_LIBS_DIR := $(shell gnustep-config --variable=GNUSTEP_SYSTEM_LIBR
 ifneq ($(GNUSTEP_SYSTEM_LIBS_DIR),)
   ADDITIONAL_LIB_DIRS += -L$(GNUSTEP_SYSTEM_LIBS_DIR)
 endif
-wktests_TOOL_LIBS       += -lWebKit -lgnustep-gui -lgnustep-base
+wktests_TOOL_LIBS       += -lWebKit -lgnustep-gui -lgnustep-base $(shell pkg-config --libs wpe-webkit-2.0 2>/dev/null)
 ADDITIONAL_OBJC_LIBS    += -ldispatch
 ADDITIONAL_OBJCFLAGS    += -fblocks
 

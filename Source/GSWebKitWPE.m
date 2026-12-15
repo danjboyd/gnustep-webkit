@@ -164,6 +164,7 @@ struct GSWPE_PendingEval {
   WebKitWebViewBackend     *_viewBackend;
   WebKitUserContentManager *_userContent;
   WebKitSettings           *_settings;
+  WebKitNetworkSession     *_netSession;   /* ref'd: the configuration's data store's session */
 
   /* WPE rendering. */
   struct wpe_view_backend_exportable_fdo *_exportable;
@@ -240,8 +241,19 @@ struct GSWPE_PendingEval {
       wpe_view_backend_exportable_fdo_get_view_backend(_exportable);
 
   _viewBackend = webkit_web_view_backend_new(backend, NULL, NULL);
+  /* The network session is construct-only: a non-persistent data store
+   * gets its own ephemeral session, so nothing it loads is written to
+   * disk.  Without this every view shared the persistent default. */
+  _netSession = (WebKitNetworkSession *)[[config websiteDataStore] _networkSession];
+  if (_netSession == NULL) {
+    _netSession = webkit_network_session_get_default();
+  }
+  if (_netSession != NULL) {
+    g_object_ref(_netSession);
+  }
   _view = (WebKitWebView *)g_object_ref_sink(g_object_new(WEBKIT_TYPE_WEB_VIEW,
                                                           "backend", _viewBackend,
+                                                          "network-session", _netSession,
                                                           NULL));
 
   _settings    = webkit_web_view_get_settings(_view);          /* unowned */
@@ -274,10 +286,9 @@ struct GSWPE_PendingEval {
 
   /* In WPE 2.x the download-started signal lives on
    * WebKitNetworkSession, not WebKitWebContext (where it was in older
-   * versions).  Connect to the default session. */
-  WebKitNetworkSession *netSession = webkit_network_session_get_default();
-  if (netSession != NULL) {
-    _signalDownloadStarted = g_signal_connect(netSession, "download-started",
+   * versions).  Connect to this view's session. */
+  if (_netSession != NULL) {
+    _signalDownloadStarted = g_signal_connect(_netSession, "download-started",
                                               G_CALLBACK(GSWPE_OnDownloadStarted), self);
   }
 
@@ -393,9 +404,8 @@ struct GSWPE_PendingEval {
     if (_signalMouseTarget)     g_signal_handler_disconnect(_view, _signalMouseTarget);
     if (_signalRunFileChooser)  g_signal_handler_disconnect(_view, _signalRunFileChooser);
     if (_signalDownloadStarted) {
-      WebKitNetworkSession *netSession = webkit_network_session_get_default();
-      if (netSession != NULL) {
-        g_signal_handler_disconnect(netSession, _signalDownloadStarted);
+      if (_netSession != NULL) {
+        g_signal_handler_disconnect(_netSession, _signalDownloadStarted);
       }
       _signalDownloadStarted = 0;
     }
@@ -420,6 +430,10 @@ struct GSWPE_PendingEval {
   if (_view != NULL) {
     g_object_unref(_view);
     _view = NULL;
+  }
+  if (_netSession != NULL) {
+    g_object_unref(_netSession);
+    _netSession = NULL;
   }
   _settings    = NULL;  /* owned by view */
   _userContent = NULL;  /* owned by view */
