@@ -375,11 +375,29 @@ static int GSWK_TraceEvents(void)
     NSRectFill(bounds);
   }
   NSRect dst = NSMakeRect(0.0, 0.0, bs.width, bs.height);
+  if (_drawsBackground) {
+    /* An opaque frame is simply copied in.  -draw puts the bitmap
+     * straight into the view's context; -drawInRect:...hints: would
+     * scale it through a temporary off-screen window on GNUstep, a new
+     * X window and several round trips per frame.  -draw ignores our
+     * flip, so flip the CTM ourselves: the bitmap's top row goes at
+     * y = 0. */
+    NSGraphicsContext *ctx = [NSGraphicsContext currentContext];
+    [ctx saveGraphicsState];
+    NSAffineTransform *flip = [NSAffineTransform transform];
+    [flip translateXBy:0.0 yBy:bs.height];
+    [flip scaleXBy:1.0 yBy:-1.0];
+    [flip concat];
+    [rep draw];
+    [ctx restoreGraphicsState];
+    return;
+  }
   /* Without a background the frame has transparent pixels: blend them
-   * over what the superview drew instead of copying them in. */
+   * over what the superview drew instead of copying them in.  -draw
+   * can't: it always copies. */
   [rep drawInRect:dst
          fromRect:NSZeroRect
-        operation:(_drawsBackground ? NSCompositeCopy : NSCompositeSourceOver)
+        operation:NSCompositeSourceOver
          fraction:1.0
    respectFlipped:YES
             hints:nil];
