@@ -701,6 +701,26 @@ static void test_WKContentRuleListStore_compileWithoutView(void)
   [[NSFileManager defaultManager] removeItemAtPath:dir error:NULL];
 }
 
+static void test_WKWebpagePreferences(void)
+{
+  fprintf(stderr, "[WKWebpagePreferences]\n");
+  WKWebViewConfiguration *c = [[[WKWebViewConfiguration alloc] init] autorelease];
+  WKWebpagePreferences *p = [c defaultWebpagePreferences];
+  EXPECT(p != nil, "configuration has default webpage preferences");
+  EXPECT([p allowsContentJavaScript] == YES, "content JavaScript allowed by default");
+  [p setAllowsContentJavaScript:NO];
+  EXPECT([[c defaultWebpagePreferences] allowsContentJavaScript] == NO,
+         "the getter's object is the configuration's own (mutable in place)");
+  WKWebViewConfiguration *d = [[c copy] autorelease];
+  EXPECT([[d defaultWebpagePreferences] allowsContentJavaScript] == NO,
+         "configuration copy keeps allowsContentJavaScript");
+  EXPECT([d defaultWebpagePreferences] != [c defaultWebpagePreferences],
+         "configuration copy has its own webpage preferences");
+  [c setDefaultWebpagePreferences:nil];
+  EXPECT([[c defaultWebpagePreferences] allowsContentJavaScript] == YES,
+         "setting nil resets to defaults");
+}
+
 static void test_WKContentRuleListStore(void)
 {
   fprintf(stderr, "[WKContentRuleListStore]\n");
@@ -811,6 +831,7 @@ int main(int argc, const char *argv[])
   test_WKUserContentController_ruleListChanges();
   test_WKWebView_navigationPolicy();
   test_WKContentRuleListStore();
+  test_WKWebpagePreferences();
   test_WKDownload();
   test_WKWebViewConfiguration_processPool_swap();
   test_WKWebViewConfiguration_websiteDataStore_swap();

@@ -20,6 +20,7 @@
 #import <WebKit/WKURLSchemeHandler.h>
 #import <WebKit/WKUserContentController.h>
 #import <WebKit/WKWebsiteDataStore.h>
+#import <WebKit/WKWebpagePreferences.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -29,6 +30,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong) WKPreferences *preferences;
 @property (nonatomic, strong) WKUserContentController *userContentController;
 @property (nonatomic, strong) WKWebsiteDataStore *websiteDataStore;
+@property (null_resettable, nonatomic, copy) WKWebpagePreferences *defaultWebpagePreferences;
 
 @property (nullable, nonatomic, copy) NSString *applicationNameForUserAgent;
 @property (nonatomic) BOOL suppressesIncrementalRendering;

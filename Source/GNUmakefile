@@ -43,6 +43,7 @@ WebKit_HEADER_FILES = \
 	WKUserContentController.h \
 	WKUserScript.h \
 	WKWebsiteDataStore.h \
+	WKWebpagePreferences.h \
 	WKWebViewConfiguration.h \
 	WKWebView.h
 
@@ -68,6 +69,7 @@ WebKit_OBJC_FILES = \
 	WKUserContentController.m \
 	WKUserScript.m \
 	WKWebsiteDataStore.m \
+	WKWebpagePreferences.m \
 	WKWebViewConfiguration.m \
 	WKWebView.m \
 	GSWebKitBackend.m \

@@ -112,6 +112,30 @@ API surface (Apple‑compatible):
 `WKFindConfiguration` / `WKFindResult`, `WKSnapshotConfiguration` /
 `WKPDFConfiguration`, `WKError`.
 
+## Showing untrusted HTML (e.g. mail)
+
+A reader for HTML you don't trust usually wants the page's own scripts off but its own JavaScript on, so it can measure the page:
+
+```objc
+WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+cfg.defaultWebpagePreferences.allowsContentJavaScript = NO; // page scripts off
+// cfg.preferences.javaScriptEnabled stays YES: NO would also stop evaluateJavaScript:
+cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+```
+
+Send link clicks elsewhere with `webView:decidePolicyForNavigationAction:decisionHandler:`. Your own `loadHTMLString:baseURL:` arrives there too, as `WKNavigationTypeOther`, so allow it.
+
+**Measuring the content height.** `document.documentElement.scrollHeight`, and the body's height, are never less than the viewport. Without a doctype (common in mail), quirks mode makes the body fill the view. So if you size the view from that number, it can only grow. Append a zero-height marker after the content and measure its bottom instead:
+
+```js
+var m = document.createElement('div'); m.style.cssText = 'clear:both;height:0';
+document.body.appendChild(m);
+m.getBoundingClientRect().bottom + window.scrollY
+  + parseFloat(getComputedStyle(document.body).marginBottom || 0)
+```
+
+Measure again after remote images load and when the view's width changes.
+
 ## Tests
 
 ```sh

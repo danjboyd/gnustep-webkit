@@ -59,7 +59,8 @@ something else entirely) slot in without touching the public API.
 | `WKUserContentController` | ✅ | user scripts + named JS message handlers + content rule lists (added or removed at any time; a change applies from the next load) |
 | `WKUserScript` | ✅ | document-start and document-end injection times |
 | `WKScriptMessage(Handler)` | ✅ | `window.webkit.messageHandlers.NAME.postMessage(...)` |
-| `WKPreferences` | ✅ | JavaScript on/off, minimum font size, etc. |
+| `WKPreferences` | ✅ | JavaScript on/off (all of it, `evaluateJavaScript:` included), minimum font size, etc. |
+| `WKWebpagePreferences` | ✅ | `defaultWebpagePreferences.allowsContentJavaScript = NO` stops the page's own scripts (WPE `enable-javascript-markup`); the app's `evaluateJavaScript:` and user scripts still run |
 | `WKBackForwardList(Item)` | ✅ | populated from committed navigations |
 | `WKContentWorld` | ✅ (API) | named worlds tracked; JS eval currently all in page world |
 | `WKWebsiteDataStore` | ✅ | default + non-persistent factories |

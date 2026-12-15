@@ -5,6 +5,7 @@
 
 #import "WKDBrowserWindowController.h"
 #include <dispatch/dispatch.h>
+#include <string.h>
 
 @implementation _WKDAppSchemeHandler
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id <WKURLSchemeTask>)task
@@ -358,6 +359,15 @@
   NSRect webFrame = NSMakeRect(8, 36, cb.size.width - 16,
                                cb.size.height - 36 - 8 - 32 - 32);
   WKWebViewConfiguration *config = [[[WKWebViewConfiguration alloc] init] autorelease];
+  /* Test switches: WKDEMO_CONTENT_JS=0 stops the page's own scripts
+   * (defaultWebpagePreferences); WKDEMO_JS=0 turns JavaScript off
+   * altogether (WKPreferences). */
+  if (getenv("WKDEMO_CONTENT_JS") != NULL && strcmp(getenv("WKDEMO_CONTENT_JS"), "0") == 0) {
+    [[config defaultWebpagePreferences] setAllowsContentJavaScript:NO];
+  }
+  if (getenv("WKDEMO_JS") != NULL && strcmp(getenv("WKDEMO_JS"), "0") == 0) {
+    [[config preferences] setJavaScriptEnabled:NO];
+  }
 
   /* Wire a JS->host message bridge for demonstration purposes. */
   WKUserContentController *ucc = [config userContentController];

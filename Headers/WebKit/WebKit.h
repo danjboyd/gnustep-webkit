@@ -45,6 +45,7 @@
 #import <WebKit/WKUserScript.h>
 #import <WebKit/WKWebsiteDataStore.h>
 #import <WebKit/WKWebViewConfiguration.h>
+#import <WebKit/WKWebpagePreferences.h>
 #import <WebKit/WKWebView.h>
 
 #endif /* GNUstep_H_WebKit */
