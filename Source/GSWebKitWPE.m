@@ -63,6 +63,27 @@
  * -------------------------------------------------------------------- */
 
 static void GSWPE_OnExportShmBuffer(void *data, struct wpe_fdo_shm_exported_buffer *buf);
+
+/* WebKit's view owns the exportable backend, and may outlive -shutdown
+ * (until WebKit lets go of it), so its frames reach the backend through
+ * this link, which -shutdown cuts. */
+struct GSWPE_ExportLink {
+  GSWebKitWPE *owner;   /* unretained; NULL after -shutdown */
+  struct wpe_view_backend_exportable_fdo *exportable;
+};
+static void GSWPE_ExportLinkFree(void *data);
+
+/* Custom URL schemes are registered on WebKit's web context, which views
+ * share (all use the default context today), and only once each.  So each
+ * scheme is registered once per context, and a request goes to the
+ * handler of the view that made it.
+ *
+ * Threads: all of this, -shutdown, and the frame callbacks run on the
+ * main thread, from GLib's default main context, which the GLib pump
+ * drives there.  WebKit calls nothing on other threads. */
+static GHashTable *GSWPE_schemesRegistered;  /* "<context>:<scheme>" -> itself */
+static GHashTable *GSWPE_backendsByView;     /* WebKitWebView * -> GSWebKitWPE *, unretained */
+static void GSWPE_OnSchemeRequest(WebKitURISchemeRequest *request, gpointer unused);
 static void GSWPE_OnLoadChanged(WebKitWebView *view, WebKitLoadEvent ev, gpointer ud);
 static gboolean GSWPE_OnLoadFailed(WebKitWebView *view, WebKitLoadEvent ev,
                                    const gchar *uri, GError *err, gpointer ud);
@@ -170,7 +191,8 @@ struct GSWPE_PendingEval {
   WebKitNetworkSession     *_netSession;   /* ref'd: the configuration's data store's session */
 
   /* WPE rendering. */
-  struct wpe_view_backend_exportable_fdo *_exportable;
+  struct wpe_view_backend_exportable_fdo *_exportable;  /* owned by _view, via _exportLink */
+  struct GSWPE_ExportLink *_exportLink;
   uint32_t                                _width;
   uint32_t                                _height;
 
@@ -198,6 +220,8 @@ struct GSWPE_PendingEval {
 
   NSMutableDictionary      *_handlerSignalIds;   /* name -> NSNumber(gulong) */
 
+  NSDictionary             *_schemeHandlers;     /* scheme -> handler, from the configuration */
+
   /* Cached state we want to expose synchronously. */
   NSString                 *_customUserAgent;
 }
@@ -224,9 +248,14 @@ struct GSWPE_PendingEval {
       ._wpe_reserved0         = NULL,
       ._wpe_reserved1         = NULL,
   };
-  _exportable = wpe_view_backend_exportable_fdo_create(&client, (void *)self,
+  _exportLink = g_new0(struct GSWPE_ExportLink, 1);
+  _exportLink->owner = self;
+  _exportable = wpe_view_backend_exportable_fdo_create(&client, _exportLink,
                                                        _width, _height);
+  _exportLink->exportable = _exportable;
   if (_exportable == NULL) {
+    g_free(_exportLink);
+    _exportLink = NULL;
     NSLog(@"GSWebKitWPE: wpe_view_backend_exportable_fdo_create failed");
     [self release];
     return nil;
@@ -235,7 +264,8 @@ struct GSWPE_PendingEval {
   struct wpe_view_backend *backend =
       wpe_view_backend_exportable_fdo_get_view_backend(_exportable);
 
-  _viewBackend = webkit_web_view_backend_new(backend, NULL, NULL);
+  _viewBackend = webkit_web_view_backend_new(backend, GSWPE_ExportLinkFree,
+                                             _exportLink);
   /* The network session is construct-only: a non-persistent data store
    * gets its own ephemeral session, so nothing it loads is written to
    * disk.  Without this every view shared the persistent default. */
@@ -246,10 +276,12 @@ struct GSWPE_PendingEval {
   if (_netSession != NULL) {
     g_object_ref(_netSession);
   }
-  _view = (WebKitWebView *)g_object_ref_sink(g_object_new(WEBKIT_TYPE_WEB_VIEW,
-                                                          "backend", _viewBackend,
-                                                          "network-session", _netSession,
-                                                          NULL));
+  /* Not floating: g_object_new's reference is ours, released in -shutdown.
+   * (Sinking it as well kept every view, and its web process, alive.) */
+  _view = (WebKitWebView *)g_object_new(WEBKIT_TYPE_WEB_VIEW,
+                                        "backend", _viewBackend,
+                                        "network-session", _netSession,
+                                        NULL);
 
   _settings    = webkit_web_view_get_settings(_view);          /* unowned */
   _userContent = webkit_web_view_get_user_content_manager(_view); /* unowned */
@@ -302,21 +334,33 @@ struct GSWPE_PendingEval {
   if ([handlers count] == 0) return;
   WebKitWebContext *ctx = webkit_web_view_get_context(_view);
   if (ctx == NULL) return;
-  NSEnumerator *e = [handlers keyEnumerator];
+  _schemeHandlers = [handlers copy];
+  if (GSWPE_backendsByView == NULL) {
+    GSWPE_backendsByView = g_hash_table_new(g_direct_hash, g_direct_equal);
+    GSWPE_schemesRegistered = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                    g_free, NULL);
+  }
+  g_hash_table_insert(GSWPE_backendsByView, _view, self);
+  NSEnumerator *e = [_schemeHandlers keyEnumerator];
   NSString *scheme;
   while ((scheme = [e nextObject]) != nil) {
-    id handler = [handlers objectForKey:scheme];
-    struct _gswk_reg { id handler; id webView; } *reg = g_new0(struct _gswk_reg, 1);
-    /* Retain the handler so it survives even if the configuration's
-     * dictionary is mutated.  Released by the GDestroyNotify when
-     * WebKit replaces the registration. */
-    reg->handler = [handler retain];
-    reg->webView = [self host];   /* may be nil here; set in setHost: */
-    webkit_web_context_register_uri_scheme(ctx, [scheme UTF8String],
-        (WebKitURISchemeRequestCallback)_GSWKSchemeCallback,
-        reg,
-        (GDestroyNotify)_GSWKSchemeReg_Free);
+    const char *name = [scheme UTF8String];
+    char *key = g_strdup_printf("%p:%s", (void *)ctx, name);
+    if (g_hash_table_contains(GSWPE_schemesRegistered, key)) {
+      g_free(key);
+      continue;
+    }
+    g_hash_table_insert(GSWPE_schemesRegistered, key, key);
+    webkit_web_context_register_uri_scheme(ctx, name,
+        GSWPE_OnSchemeRequest, NULL, NULL);
   }
+}
+
+/* The handler for a request from this view, retained and autoreleased,
+ * or nil. */
+- (id)_schemeHandlerForScheme:(NSString *)scheme
+{
+  return [[[_schemeHandlers objectForKey:[scheme lowercaseString]] retain] autorelease];
 }
 
 - (void)installContentFiltersFrom:(WKWebViewConfiguration *)config
@@ -428,6 +472,20 @@ struct GSWPE_PendingEval {
     [_handlerSignalIds removeAllObjects];
   }
 
+  if (_view != NULL && GSWPE_backendsByView != NULL) {
+    g_hash_table_remove(GSWPE_backendsByView, _view);
+  }
+  [_schemeHandlers release];
+  _schemeHandlers = nil;
+
+  /* Frames that come from now on are dropped.  The link is cut, and the
+   * view taken out of the scheme registry, before the view is released:
+   * WebKit may keep it, and call back, for a while after. */
+  if (_exportLink != NULL) {
+    _exportLink->owner = nil;
+    _exportLink = NULL;
+  }
+  _exportable = NULL;   /* freed with the view, by GSWPE_ExportLinkFree */
   if (_view != NULL) {
     g_object_unref(_view);
     _view = NULL;
@@ -443,10 +501,6 @@ struct GSWPE_PendingEval {
     /* webkit_web_view_backend is owned by the WebKitWebView; do not
      * unref here.  It's freed when the view is finalised. */
     _viewBackend = NULL;
-  }
-  if (_exportable != NULL) {
-    wpe_view_backend_exportable_fdo_destroy(_exportable);
-    _exportable = NULL;
   }
 }
 
@@ -1096,10 +1150,39 @@ GSWebKitGLibPumpIsRunning(void)
 static void
 GSWPE_OnExportShmBuffer(void *data, struct wpe_fdo_shm_exported_buffer *buf)
 {
-  GSWebKitWPE *self = (GSWebKitWPE *)data;
+  struct GSWPE_ExportLink *link = (struct GSWPE_ExportLink *)data;
+  if (link->owner == nil) {
+    wpe_view_backend_exportable_fdo_dispatch_release_shm_exported_buffer(link->exportable, buf);
+    wpe_view_backend_exportable_fdo_dispatch_frame_complete(link->exportable);
+    return;
+  }
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-  [self deliverFrameFromShmBuffer:buf];
+  [link->owner deliverFrameFromShmBuffer:buf];
   [pool release];
+}
+
+static void
+GSWPE_OnSchemeRequest(WebKitURISchemeRequest *request, gpointer unused)
+{
+  (void)unused;
+  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+  WebKitWebView *view = webkit_uri_scheme_request_get_web_view(request);
+  GSWebKitWPE *backend = (view != NULL && GSWPE_backendsByView != NULL)
+      ? g_hash_table_lookup(GSWPE_backendsByView, view) : nil;
+  const char *scheme = webkit_uri_scheme_request_get_scheme(request);
+  id handler = [backend _schemeHandlerForScheme:
+                  [NSString stringWithUTF8String:scheme ?: ""]];
+  _GSWKStartSchemeTask(request, handler, [backend host]);
+  [pool release];
+}
+
+/* WebKit calls this when it frees its view's backend. */
+static void
+GSWPE_ExportLinkFree(void *data)
+{
+  struct GSWPE_ExportLink *link = (struct GSWPE_ExportLink *)data;
+  wpe_view_backend_exportable_fdo_destroy(link->exportable);
+  g_free(link);
 }
 
 static void
