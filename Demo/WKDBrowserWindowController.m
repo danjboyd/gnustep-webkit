@@ -719,6 +719,12 @@
   (void)webView; (void)navigation;
   [_statusField setStringValue:
       [NSString stringWithFormat:@"Failed: %@", [error localizedDescription]]];
+  if (_testMode) {
+    NSURL *failing = [[error userInfo] objectForKey:NSURLErrorFailingURLErrorKey];
+    fprintf(stderr, "WKDEMO_FAILED: %s\n",
+            [[failing absoluteString] UTF8String] ?: "");
+    fflush(stderr);
+  }
 }
 
 - (void)webView:(WKWebView *)webView

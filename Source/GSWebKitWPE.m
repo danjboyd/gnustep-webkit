@@ -1155,7 +1155,7 @@ static gboolean
 GSWPE_OnLoadFailed(WebKitWebView *view, WebKitLoadEvent ev,
                    const gchar *uri, GError *err, gpointer ud)
 {
-  (void)view; (void)uri;
+  (void)view;
   GSWebKitWPE *self = (GSWebKitWPE *)ud;
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
   id <GSWebKitBackendHost> host = [self host];
@@ -1163,8 +1163,18 @@ GSWPE_OnLoadFailed(WebKitWebView *view, WebKitLoadEvent ev,
   NSString *desc = (err != NULL && err->message != NULL)
       ? [NSString stringWithUTF8String:err->message]
       : @"Navigation failed";
-  NSDictionary *info = [NSDictionary dictionaryWithObject:desc
-                                                   forKey:NSLocalizedDescriptionKey];
+  NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject:desc
+                                                                 forKey:NSLocalizedDescriptionKey];
+  /* The page that failed, as Apple's WKWebView reports it: a host can
+   * say which address was blocked or unreachable. */
+  NSString *failing = (uri != NULL) ? [NSString stringWithUTF8String:uri] : nil;
+  if ([failing length] > 0) {
+    [info setObject:failing forKey:NSURLErrorFailingURLStringErrorKey];
+    NSURL *url = [NSURL URLWithString:failing];
+    if (url != nil) {
+      [info setObject:url forKey:NSURLErrorFailingURLErrorKey];
+    }
+  }
   NSError *nserr = [NSError errorWithDomain:WKErrorDomain
                                        code:WKErrorUnknown
                                    userInfo:info];
