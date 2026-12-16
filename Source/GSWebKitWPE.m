@@ -111,6 +111,19 @@ static void     GSWPE_OnDownloadFailed(WebKitDownload *download,
                                         GError *error, gpointer ud);
 static void GSWPE_OnScriptMessageReceived(WebKitUserContentManager *mgr,
                                           JSCValue *value, gpointer ud);
+/* Every permission a page asks for (camera, microphone, screen,
+ * location, notifications, storage access, DRM, ...) is refused.
+ * The wrapper has no API for granting them yet, and refusing
+ * explicitly keeps that true whatever WebKit's own default is. */
+static gboolean GSWPE_OnPermissionRequest(WebKitWebView *view,
+                                          WebKitPermissionRequest *request,
+                                          gpointer ud)
+{
+  (void)view; (void)ud;
+  webkit_permission_request_deny(request);
+  return TRUE;
+}
+
 static gboolean GSWPE_OnDecidePolicy(WebKitWebView *view,
                                      WebKitPolicyDecision *decision,
                                      WebKitPolicyDecisionType type,
@@ -255,6 +268,7 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
   gulong                    _signalRunFileChooser;
   gulong                    _signalDownloadStarted;
   gulong                    _signalDecidePolicy;
+  gulong                    _signalPermissionRequest;
 
   NSMutableDictionary      *_handlerSignalIds;   /* name -> NSNumber(gulong) */
 
@@ -358,6 +372,8 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
                                            G_CALLBACK(GSWPE_OnRunFileChooser), self);
   _signalDecidePolicy = g_signal_connect(_view, "decide-policy",
                                          G_CALLBACK(GSWPE_OnDecidePolicy), self);
+  _signalPermissionRequest = g_signal_connect(_view, "permission-request",
+                                              G_CALLBACK(GSWPE_OnPermissionRequest), self);
 
   /* In WPE 2.x the download-started signal lives on
    * WebKitNetworkSession, not WebKitWebContext (where it was in older
@@ -448,6 +464,13 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
    * javascript: URLs) are off when defaultWebpagePreferences says so;
    * JavaScript the app runs (evaluateJavaScript:, user scripts) is not
    * affected.  WKPreferences.javaScriptEnabled below turns off both. */
+  /* For tests only: fake cameras and microphones, so a test can show
+   * that a page asking for them is refused. */
+  {
+    const char *mock = getenv("GSWEBKIT_MOCK_CAPTURE_DEVICES");
+    if (mock != NULL && strcmp(mock, "1") == 0)
+      webkit_settings_set_enable_mock_capture_devices(_settings, TRUE);
+  }
   WKWebpagePreferences *pagePrefs = [config defaultWebpagePreferences];
   webkit_settings_set_enable_javascript_markup(_settings,
       (pagePrefs == nil || [pagePrefs allowsContentJavaScript]) ? TRUE : FALSE);
@@ -504,6 +527,7 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
     if (_signalMouseTarget)     g_signal_handler_disconnect(_view, _signalMouseTarget);
     if (_signalRunFileChooser)  g_signal_handler_disconnect(_view, _signalRunFileChooser);
     if (_signalDecidePolicy)    g_signal_handler_disconnect(_view, _signalDecidePolicy);
+    if (_signalPermissionRequest) g_signal_handler_disconnect(_view, _signalPermissionRequest);
     if (_signalDownloadStarted) {
       if (_netSession != NULL) {
         g_signal_handler_disconnect(_netSession, _signalDownloadStarted);
@@ -512,7 +536,7 @@ static void GSWPE_OnFindFailed(WebKitFindController *fc, gpointer ud)
     }
   }
   _signalLoadChanged = _signalLoadFailed = 0;
-  _signalDecidePolicy = 0;
+  _signalDecidePolicy = _signalPermissionRequest = 0;
   _signalNotifyTitle = _signalNotifyURI = 0;
   _signalNotifyProgress = _signalNotifyIsLoading = _signalScriptDialog = 0;
   _signalMouseTarget = _signalRunFileChooser = 0;
