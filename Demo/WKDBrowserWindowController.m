@@ -74,6 +74,7 @@
    *   RESIZE <width> <height>    -> resize the window
    *   FIND <flags> <text>        -> "WKDEMO_FIND_RESULT: found=0|1"
    *                                 (flags: - or b/c/n)
+   *   SNAPSHOT [x y w h [width]]  -> "WKDEMO_SNAPSHOT_RESULT: image:WxH tl= c= br="
    *   CLOSE                      -> close the window (the last one quits)
    *   QUIT
    */
@@ -197,8 +198,17 @@
       fprintf(stderr, "WKDEMO_COOKIE_RESULT: %s\n", [out UTF8String]);
       fflush(stderr);
     }];
-  } else if ([cmd isEqualToString:@"SNAPSHOT"]) {
-    [self _testSnapshotInto:^(NSString *out) {
+  } else if ([cmd isEqualToString:@"SNAPSHOT"] || [cmd hasPrefix:@"SNAPSHOT "]) {
+    /* SNAPSHOT [x y w h [width]] */
+    WKSnapshotConfiguration *sc = nil;
+    NSArray *a = [cmd componentsSeparatedByString:@" "];
+    if ([a count] >= 5) {
+      sc = [[[WKSnapshotConfiguration alloc] init] autorelease];
+      [sc setRect:NSMakeRect([[a objectAtIndex:1] doubleValue], [[a objectAtIndex:2] doubleValue],
+                             [[a objectAtIndex:3] doubleValue], [[a objectAtIndex:4] doubleValue])];
+      if ([a count] >= 6) [sc setSnapshotWidth:[[a objectAtIndex:5] doubleValue]];
+    }
+    [self _testSnapshot:sc into:^(NSString *out) {
       fprintf(stderr, "WKDEMO_SNAPSHOT_RESULT: %s\n", [out UTF8String]);
       fflush(stderr);
     }];
@@ -591,9 +601,19 @@
   }];
 }
 
-- (void)_testSnapshotInto:(void (^)(NSString *))block
+static NSString *WKDHex(NSBitmapImageRep *rep, NSInteger x, NSInteger y)
 {
-  [_webView takeSnapshotWithConfiguration:nil
+  if (x < 0) x = 0;
+  if (y < 0) y = 0;
+  if (x >= [rep pixelsWide]) x = [rep pixelsWide] - 1;
+  if (y >= [rep pixelsHigh]) y = [rep pixelsHigh] - 1;
+  const unsigned char *p = [rep bitmapData] + y * [rep bytesPerRow] + x * ([rep bitsPerPixel] / 8);
+  return [NSString stringWithFormat:@"%02x%02x%02x", p[0], p[1], p[2]];
+}
+
+- (void)_testSnapshot:(WKSnapshotConfiguration *)sc into:(void (^)(NSString *))block
+{
+  [_webView takeSnapshotWithConfiguration:sc
                          completionHandler:^(NSImage *img, NSError *err) {
     if (err != nil) {
       block([NSString stringWithFormat:@"error:%@", [err localizedDescription]]);
@@ -604,7 +624,16 @@
       return;
     }
     NSSize sz = [img size];
-    block([NSString stringWithFormat:@"image:%.0fx%.0f", sz.width, sz.height]);
+    NSString *px = @"";
+    NSImageRep *r0 = [[img representations] count] ? [[img representations] objectAtIndex:0] : nil;
+    if ([r0 isKindOfClass:[NSBitmapImageRep class]]) {
+      NSBitmapImageRep *b = (NSBitmapImageRep *)r0;
+      NSInteger w = [b pixelsWide], h = [b pixelsHigh];
+      /* top-left, centre and bottom-right pixels */
+      px = [NSString stringWithFormat:@" tl=%@ c=%@ br=%@", WKDHex(b, 0, 0),
+            WKDHex(b, w / 2, h / 2), WKDHex(b, w - 1, h - 1)];
+    }
+    block([NSString stringWithFormat:@"image:%.0fx%.0f%@", sz.width, sz.height, px]);
   }];
 }
 
