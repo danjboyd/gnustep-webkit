@@ -42,6 +42,11 @@
   return self;
 }
 
+- (void)_setShouldPerformDownload:(BOOL)flag
+{
+  _shouldPerformDownload = flag;
+}
+
 - (void)dealloc
 {
   [_request release];
