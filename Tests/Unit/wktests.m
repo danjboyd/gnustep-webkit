@@ -13,6 +13,11 @@
 #include <stdio.h>
 #include <unistd.h>
 
+@interface WKWebsiteDataStore (_Test)
++ (unsigned)_wpeDataTypesFromSet:(NSSet<NSString *> *)dataTypes;
++ (long long)_wpeTimeSpanFromDate:(NSDate *)date;
+@end
+
 /* Re-declare the small slice of internal API we need to drive the
  * value types from outside the framework's own implementation files. */
 @interface WKBackForwardListItem (_Test)
@@ -354,6 +359,25 @@ static void test_WKWebsiteDataStore(void)
   NSSet *types = [WKWebsiteDataStore allWebsiteDataTypes];
   EXPECT([types count] >= 5, "allWebsiteDataTypes has multiple entries");
   EXPECT([types containsObject:@"WKWebsiteDataTypeCookies"], "cookies type listed");
+  unsigned mapped = [WKWebsiteDataStore _wpeDataTypesFromSet:
+      [NSSet setWithObjects:@"WKWebsiteDataTypeDiskCache",
+                            @"WKWebsiteDataTypeCookies",
+                            @"WKWebsiteDataTypeUnsupported", nil]];
+  EXPECT((mapped & (1u << 1)) != 0, "disk cache maps to WPE disk cache");
+  EXPECT((mapped & (1u << 6)) != 0, "cookies map to WPE cookies");
+  EXPECT(mapped == ((1u << 1) | (1u << 6)),
+         "unsupported types are ignored");
+  EXPECT([WKWebsiteDataStore _wpeTimeSpanFromDate:nil] == 0,
+         "nil date maps to clear all");
+  EXPECT([WKWebsiteDataStore _wpeTimeSpanFromDate:[NSDate distantPast]] == 0,
+         "distantPast maps to clear all");
+  EXPECT([WKWebsiteDataStore _wpeTimeSpanFromDate:
+      [NSDate dateWithTimeIntervalSince1970:0]] == 0,
+         "the 1970 date maps to clear all");
+  long long recent = [WKWebsiteDataStore _wpeTimeSpanFromDate:
+      [NSDate dateWithTimeIntervalSinceNow:-10]];
+  EXPECT(recent >= 9990000 && recent <= 11000000,
+         "past date maps to elapsed microseconds");
 }
 
 static void test_WKWebsiteDataStore_cookieStore(void)
@@ -383,6 +407,72 @@ static void test_WKWebsiteDataStore_ephemeralSession(void)
   EXPECT([eph _networkSession] == es, "the session is kept on the store");
   EXPECT([eph2 _networkSession] != es, "each nonPersistent store has its own session");
   EXPECT([eph httpCookieStore] != [def httpCookieStore], "nonPersistent cookie store is its own");
+}
+
+static void test_WKWebsiteDataStore_clear_withoutTypes(void)
+{
+  fprintf(stderr, "[WKWebsiteDataStore removeDataOfTypes empty]\n");
+  __block BOOL completed = NO;
+  [[WKWebsiteDataStore defaultDataStore]
+      removeDataOfTypes:[NSSet set]
+          modifiedSince:[NSDate distantPast]
+      completionHandler:^{ completed = YES; }];
+  EXPECT(completed, "empty type set completes without WPE operation");
+
+}
+
+/* Spin the run loop, with WebKit's GLib pump running, until *flag or 10 s. */
+extern void GSWebKitEnsureGLibPump(void);
+static BOOL spinUntil(volatile BOOL *flag)
+{
+  GSWebKitEnsureGLibPump();
+  NSDate *end = [NSDate dateWithTimeIntervalSinceNow:10];
+  while (!*flag && [end timeIntervalSinceNow] > 0) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  }
+  return *flag;
+}
+
+static NSUInteger cookieCount(WKHTTPCookieStore *cs)
+{
+  __block NSUInteger n = NSNotFound;
+  __block BOOL done = NO;
+  [cs getAllCookies:^(NSArray *cookies) { n = [cookies count]; done = YES; }];
+  spinUntil(&done);
+  return n;
+}
+
+/* removeDataOfTypes: really reaches WebKit, on this store's own session,
+ * and honours modifiedSince: (a future date removes nothing). */
+static void test_WKWebsiteDataStore_clear_cookies(void)
+{
+  fprintf(stderr, "[WKWebsiteDataStore removeDataOfTypes cookies]\n");
+  WKWebsiteDataStore *eph = [WKWebsiteDataStore nonPersistentDataStore];
+  WKHTTPCookieStore *cs = [eph httpCookieStore];
+  NSHTTPCookie *c = [NSHTTPCookie cookieWithProperties:@{
+      NSHTTPCookieName: @"k", NSHTTPCookieValue: @"v",
+      NSHTTPCookieDomain: @"example.test", NSHTTPCookiePath: @"/",
+      NSHTTPCookieExpires: [NSDate dateWithTimeIntervalSinceNow:3600] }];
+  __block BOOL done = NO;
+  [cs setCookie:c completionHandler:^{ done = YES; }];
+  EXPECT(spinUntil(&done), "cookie set");
+  EXPECT(cookieCount(cs) == 1, "the store holds one cookie");
+
+  NSSet *types = [NSSet setWithObject:@"WKWebsiteDataTypeCookies"];
+  done = NO;
+  [eph removeDataOfTypes:types
+           modifiedSince:[NSDate dateWithTimeIntervalSinceNow:3600]
+       completionHandler:^{ done = YES; }];
+  EXPECT(spinUntil(&done), "a future date completes");
+  EXPECT(cookieCount(cs) == 1, "a future date removes nothing");
+
+  done = NO;
+  [eph removeDataOfTypes:types
+           modifiedSince:[NSDate distantPast]
+       completionHandler:^{ done = YES; }];
+  EXPECT(spinUntil(&done), "distantPast completes");
+  EXPECT(cookieCount(cs) == 0, "distantPast removes the cookie");
 }
 
 static void test_WKProcessPool(void)
@@ -824,8 +914,10 @@ int main(int argc, const char *argv[])
   test_WKPreferences_defaults();
   test_WKPreferences_mutations();
   test_WKWebsiteDataStore();
+  test_WKWebsiteDataStore_clear_withoutTypes();
   test_WKWebsiteDataStore_cookieStore();
   test_WKWebsiteDataStore_ephemeralSession();
+  test_WKWebsiteDataStore_clear_cookies();
   test_WKProcessPool();
   test_WKSecurityOrigin();
   test_WKFrameInfo();
