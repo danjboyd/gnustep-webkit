@@ -55,6 +55,10 @@ NSString * const GSWebKitMouseTargetIsSelection = @"GSWebKitMouseTargetIsSelecti
   }
 }
 
+- (void)setMarkedText:(NSString *)t cursor:(NSUInteger)c { (void)t; (void)c; }
+- (void)commitText:(NSString *)t                    { (void)t; }
+- (NSString *)markedText                            { return @""; }
+- (NSRect)caretRect                                 { return NSZeroRect; }
 - (void)findString:(NSString *)t backwards:(BOOL)b caseSensitive:(BOOL)c
              wraps:(BOOL)w completion:(void (^)(BOOL))completion
 {
