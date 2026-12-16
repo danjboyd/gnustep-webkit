@@ -13,46 +13,58 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: debian:trixie
+    env:
+      # Debian's own GNUstep is built for GCC's Objective-C runtime,
+      # which has no blocks; this code needs clang and libobjc2.  Install
+      # the toolchain with gnustep-cli, as for local builds.
+      GNUSTEP_CLI_VERSION: "0.1.14"
+      GNUSTEP_BOOTSTRAP_SHA256: b6731481db237651045c844af409fd06711bbd96ecfc9ce569f09cffead22b94
+      GNUSTEP_ROOT: /opt/gnustep
+      CC: clang
+      CXX: clang++
+      OBJC: clang
     steps:
       - name: Install build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends \
-            build-essential clang make pkg-config \
-            gnustep-make gnustep-base-runtime \
-            libgnustep-base-dev libgnustep-gui-dev \
-            libobjc4 libobjc-14-dev gnustep-clang-libobjc2 \
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl tar gzip xz-utils zstd git make cmake ninja-build \
+            pkg-config clang lld unzip \
+            libxml2-dev libxslt1-dev libicu-dev libavahi-client-dev \
+            libcurl4-gnutls-dev libgnutls28-dev libffi-dev \
+            libjpeg-dev libtiff-dev libpng-dev libcairo2-dev libxft-dev \
+            libxt-dev libx11-dev libxext-dev libxfixes-dev \
             libwpewebkit-2.0-dev libwpe-1.0-dev libwpebackend-fdo-1.0-dev \
             libsoup-3.0-dev libxkbcommon-dev libwayland-dev \
-            python3 ca-certificates \
-            git
+            python3
+
+      - name: Install GNUstep (gnustep-cli)
+        run: |
+          base="https://github.com/danjboyd/gnustep-cli-new/releases/download/v$GNUSTEP_CLI_VERSION"
+          curl -fsSLO "$base/gnustep-bootstrap.sh"
+          echo "$GNUSTEP_BOOTSTRAP_SHA256  gnustep-bootstrap.sh" | sha256sum -c -
+          sh gnustep-bootstrap.sh setup --user --root "$GNUSTEP_ROOT"
+          rm gnustep-bootstrap.sh
 
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Configure
-        run: ./configure
+        shell: bash
+        run: |
+          . .github/gnustep-env.sh
+          ./configure
 
       - name: Build framework + demo
         shell: bash
-        env:
-          CC: clang
-          CXX: clang++
-          # gnustep-make picks up the compiler from these:
-          OBJC: clang
         run: |
-          . /usr/share/GNUstep/Makefiles/GNUstep.sh \
-            || . /usr/GNUstep/System/Library/Makefiles/GNUstep.sh
+          . .github/gnustep-env.sh
           make
 
       - name: Run unit tests
         shell: bash
-        env:
-          CC: clang
-          OBJC: clang
         run: |
-          . /usr/share/GNUstep/Makefiles/GNUstep.sh \
-            || . /usr/GNUstep/System/Library/Makefiles/GNUstep.sh
+          . .github/gnustep-env.sh
           make -C Tests/Unit run
 
       - name: Show build artifacts
