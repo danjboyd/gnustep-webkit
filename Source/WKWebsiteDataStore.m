@@ -104,7 +104,9 @@ static NSLock *gDefaultStoreLock;
 
 + (long long)_wpeTimeSpanFromDate:(NSDate *)date
 {
-  if (date == nil) {
+  /* 0 tells WebKit "everything".  Callers ask for everything with
+   * distantPast or the 1970 date; WPE can remove cookies only that way. */
+  if (date == nil || [date timeIntervalSince1970] <= 0) {
     return 0;
   }
   NSTimeInterval age = -[date timeIntervalSinceNow];
@@ -173,7 +175,9 @@ static void _gswk_clear_website_data_done(GObject *source,
   WebKitWebsiteDataTypes types = (WebKitWebsiteDataTypes)
       [[self class] _wpeDataTypesFromSet:dataTypes];
 
-  if (types == 0) {
+  /* Nothing was modified after a date still to come: remove nothing.
+   * (A timespan of 0 would tell WebKit to remove everything.) */
+  if (types == 0 || (date != nil && [date timeIntervalSinceNow] > 0)) {
     if (completionHandler != NULL) {
       completionHandler();
     }
