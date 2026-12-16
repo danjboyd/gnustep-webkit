@@ -159,9 +159,10 @@ Things that don't work yet and the reason:
 | Engine‑native drag‑and‑drop | Same flag | Custom WPE build needed |
 | Engine clipboard | `_wpe_pasteboard_interface` isn't exported by WPEBackend‑FDO, so the engine's `Ctrl+V` reads an empty clipboard. We bypass via `NSPasteboard`. | Custom WPE build needed |
 | PDF / print | The WPE port doesn't ship `webkit_print_operation` at all | Custom WPE build (and WPE upstream patch) |
-| EGL / dma‑buf rendering | Currently CPU‑side SHM. EGL textures would give us hardware compositing for video/animation. | Open contribution |
+| EGL / dma‑buf rendering | Pages are drawn in software, for now by decision: see [`Documentation/Rendering.md`](Documentation/Rendering.md). | Needs a GPU machine |
 | `g_main_context` integration into `NSRunLoop` | 60 Hz `NSTimer` works fine; a pollfd‑driven version was tried but introduced WebKit IPC reply latency. | Open contribution |
-| Accessibility | `-accessibilityRoleDescription` stub. Real AT‑SPI ↔ `NSAccessibility` bridge is a separate project. | Open contribution |
+| Accessibility | Keyboard reading works; no screen reader: see [`Documentation/Accessibility.md`](Documentation/Accessibility.md). | Open contribution |
+| Which response a download came from | WPE 2.48 gives no link between a response decision and the download it starts: the download carries a new request object, and no ID. `WKWebView` matches by URL instead: each response answered Download goes to the first download of its URL, and responses still waiting are dropped when a new navigation starts. They are kept across a stop, because WebKit still starts a download answered just before one. If WebKit never starts a response's download (no case found yet) and the page then downloads the same URL from a link before navigating, that link's download is reported through `navigationResponse:didBecomeDownload:`. In tests, WebKit always reported a response's download before the next navigation started. | Needs a WPE API |
 | In‑window tab bar | Demo has `Cmd+N` for new window; full tabs UI is demo polish, not framework work. | Open contribution |
 
 Architectural details and per‑distro install notes:

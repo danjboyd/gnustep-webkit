@@ -579,6 +579,10 @@ static void test_WKError_domain(void)
   EXPECT([WKErrorDomain isEqualToString:@"WKErrorDomain"], "domain string");
   /* Enum sanity-check */
   EXPECT(WKErrorUnknown == 1, "Unknown is 1");
+  EXPECT([WebKitErrorDomain isEqualToString:@"WebKitErrorDomain"], "WebKitErrorDomain string, as on macOS");
+  EXPECT(WebKitErrorCannotShowMIMEType == 100 && WebKitErrorCannotShowURL == 101
+         && WebKitErrorFrameLoadInterruptedByPolicyChange == 102,
+         "WebKitErrorDomain codes are macOS's");
   EXPECT(WKErrorJavaScriptExceptionOccurred == 4, "JS exception is 4");
 }
 
@@ -626,6 +630,176 @@ static void test_WKFindResult(void)
    * test re-declares it the same way the production callsite does. */
   Class cls = [WKFindResult class];
   EXPECT(cls != nil, "class exists");
+}
+
+/* Apple's selector is findString:withConfiguration:completionHandler:;
+ * the earlier name must still work, by forwarding to it. */
+@interface _TestFindView : WKWebView
+{
+@public
+  int calls;
+  NSString *lastString;
+  WKFindConfiguration *lastConfig;
+}
+@end
+@implementation _TestFindView
+- (void)findString:(NSString *)string
+ withConfiguration:(WKFindConfiguration *)configuration
+ completionHandler:(void (^)(WKFindResult *))completionHandler
+{
+  calls++;
+  lastString = string;
+  lastConfig = configuration;
+  if (completionHandler) completionHandler(nil);
+}
+@end
+
+static void test_WKWebView_findSelectorNames(void)
+{
+  fprintf(stderr, "[WKWebView find selector names]\n");
+  EXPECT([WKWebView instancesRespondToSelector:
+           @selector(findString:withConfiguration:completionHandler:)],
+         "responds to Apple's findString:withConfiguration:completionHandler:");
+  EXPECT([WKWebView instancesRespondToSelector:
+           @selector(findString:configuration:completionHandler:)],
+         "still responds to the earlier findString:configuration:completionHandler:");
+
+  _TestFindView *v = [_TestFindView alloc];   /* deliberately leaked: never initialised */
+  WKFindConfiguration *fc = [[[WKFindConfiguration alloc] init] autorelease];
+  __block int handled = 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  [v findString:@"needle" configuration:fc completionHandler:^(WKFindResult *r) {
+    (void)r; handled++;
+  }];
+#pragma clang diagnostic pop
+  EXPECT(v->calls == 1, "earlier name forwards to Apple's");
+  EXPECT([v->lastString isEqualToString:@"needle"], "forwards the string");
+  EXPECT(v->lastConfig == fc, "forwards the configuration");
+  EXPECT(handled == 1, "forwards the completion handler");
+}
+
+/* Which download belongs to which response.  The host methods the
+ * engine calls, declared here as the backend sees them. */
+@interface WKWebView (TestDownloadHost)
+- (void)backend:(id)backend
+    decidePolicyForResponse:(NSURLResponse *)response
+                  mainFrame:(BOOL)mainFrame
+            canShowMIMEType:(BOOL)canShow
+                   decision:(void (^)(NSInteger policy))decide;
+- (void)backend:(id)backend didStartDownload:(WKDownload *)download;
+- (void)backendDidStartProvisionalNavigation:(id)backend;
+@end
+@interface WKDownload (TestInit)
+- (instancetype)_initWithEngineHandle:(id)handle
+                              request:(NSURLRequest *)request
+                              webView:(WKWebView *)webView;
+@end
+
+@interface _TestDownloadDelegate : NSObject <WKNavigationDelegate>
+{
+@public
+  NSMutableArray *log;   /* "response <url> <n>" or "action <url>" */
+  NSMutableArray *responses;
+}
+@end
+@implementation _TestDownloadDelegate
+- (void)webView:(WKWebView *)w
+    decidePolicyForNavigationResponse:(WKNavigationResponse *)r
+                      decisionHandler:(void (^)(WKNavigationResponsePolicy))h
+{
+  (void)w;
+  [responses addObject:r];
+  h(WKNavigationResponsePolicyDownload);
+}
+- (void)webView:(WKWebView *)w navigationResponse:(WKNavigationResponse *)r
+    didBecomeDownload:(WKDownload *)d
+{
+  (void)w;
+  [log addObject:[NSString stringWithFormat:@"response %@ %lu",
+      [[[d originalRequest] URL] absoluteString],
+      (unsigned long)[responses indexOfObjectIdenticalTo:r]]];
+}
+- (void)webView:(WKWebView *)w navigationAction:(WKNavigationAction *)a
+    didBecomeDownload:(WKDownload *)d
+{
+  (void)w; (void)a;
+  [log addObject:[NSString stringWithFormat:@"action %@",
+      [[[d originalRequest] URL] absoluteString]]];
+}
+@end
+
+static void download_decide(WKWebView *v, NSString *url)
+{
+  NSURLResponse *resp = [[[NSURLResponse alloc]
+      initWithURL:[NSURL URLWithString:url] MIMEType:@"application/octet-stream"
+      expectedContentLength:1 textEncodingName:nil] autorelease];
+  [v backend:nil decidePolicyForResponse:resp mainFrame:YES canShowMIMEType:NO
+    decision:^(NSInteger policy) { (void)policy; }];
+}
+
+static void download_start(WKWebView *v, NSString *url)
+{
+  NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
+  WKDownload *d = [[[WKDownload alloc] _initWithEngineHandle:nil request:req
+                                                     webView:v] autorelease];
+  [v backend:nil didStartDownload:d];
+}
+
+static void test_WKWebView_downloadResponseMatching(void)
+{
+  fprintf(stderr, "[WKWebView download/response matching]\n");
+  _TestDownloadDelegate *dl = [[[_TestDownloadDelegate alloc] init] autorelease];
+  dl->log = [NSMutableArray array];
+  dl->responses = [NSMutableArray array];
+  WKWebView *v = [WKWebView alloc];   /* deliberately leaked: never initialised */
+  [v setNavigationDelegate:dl];
+
+  /* Two responses for the same URL, then their two downloads. */
+  download_decide(v, @"http://h/a.bin");
+  download_decide(v, @"http://h/a.bin");
+  download_start(v, @"http://h/a.bin");
+  download_start(v, @"http://h/a.bin");
+  EXPECT([dl->log count] == 2
+         && [[dl->log objectAtIndex:0] isEqualToString:@"response http://h/a.bin 0"]
+         && [[dl->log objectAtIndex:1] isEqualToString:@"response http://h/a.bin 1"],
+         "repeated same-URL downloads each get their own response, in order");
+
+  /* A third download of that URL has no response left. */
+  download_start(v, @"http://h/a.bin");
+  EXPECT([[dl->log lastObject] isEqualToString:@"action http://h/a.bin"],
+         "a response is used only once");
+
+  /* A response whose download never started is dropped when the next
+   * navigation starts. */
+  download_decide(v, @"http://h/b.bin");
+  [v backendDidStartProvisionalNavigation:nil];
+  download_start(v, @"http://h/b.bin");
+  EXPECT([[dl->log lastObject] isEqualToString:@"action http://h/b.bin"],
+         "a new navigation drops a response that never became a download");
+
+  /* Stopping keeps it: WebKit still starts a download answered just
+   * before a stop, and it belongs to its response. */
+  download_decide(v, @"http://h/c.bin");
+  [v stopLoading];
+  download_start(v, @"http://h/c.bin");
+  EXPECT([[dl->log lastObject] hasPrefix:@"response http://h/c.bin "],
+         "a download answered before a stop still reaches its response");
+  download_decide(v, @"http://h/c2.bin");
+  [v stopLoading];
+  [v backendDidStartProvisionalNavigation:nil];
+  download_start(v, @"http://h/c2.bin");
+  EXPECT([[dl->log lastObject] isEqualToString:@"action http://h/c2.bin"],
+         "after a stop, the next navigation still drops it");
+
+  /* Another URL's download doesn't take a waiting response. */
+  download_decide(v, @"http://h/d.bin");
+  download_start(v, @"http://h/e.bin");
+  download_start(v, @"http://h/d.bin");
+  EXPECT([[dl->log objectAtIndex:[dl->log count] - 2] isEqualToString:@"action http://h/e.bin"]
+         && [[dl->log lastObject] hasPrefix:@"response http://h/d.bin "],
+         "a download of another URL leaves the waiting response alone");
+  [v setNavigationDelegate:nil];
 }
 
 static void test_WKUserScript_defaults(void)
@@ -889,6 +1063,155 @@ static void test_WKBackForwardList_setCurrentIndex(void)
 }
 
 
+/* Stands in for a window, and records where the focus was sent. */
+@interface _TestKeyWindow : NSObject
+{
+@public
+  id firstResponder;
+  NSMutableArray *moves;
+}
+@end
+@implementation _TestKeyWindow
+- (id)firstResponder { return firstResponder; }
+- (void)_move:(NSString *)where
+{
+  [moves addObject:where];
+  id old = firstResponder;
+  firstResponder = nil;
+  [old resignFirstResponder];
+}
+- (void)selectKeyViewFollowingView:(NSView *)v { [self _move:@"next"]; }
+- (void)selectKeyViewPrecedingView:(NSView *)v { [self _move:@"previous"]; }
+@end
+
+/* Keeps the questions asked of the page, for the test to answer late. */
+@interface _TestTabView : WKWebView
+{
+@public
+  _TestKeyWindow *testWindow;
+  NSMutableArray *questions;
+}
+@end
+@implementation _TestTabView
+- (NSWindow *)window { return (NSWindow *)testWindow; }
+- (void)evaluateJavaScript:(NSString *)js
+         completionHandler:(void (^)(id, NSError *))handler
+{
+  [questions addObject:[[handler copy] autorelease]];
+}
+@end
+
+static _TestTabView *tab_view(void)
+{
+  _TestTabView *v = [_TestTabView alloc];   /* deliberately leaked: never initialised */
+  v->testWindow = [_TestKeyWindow new];
+  v->testWindow->moves = [NSMutableArray new];
+  v->testWindow->firstResponder = v;
+  v->questions = [NSMutableArray new];
+  return v;
+}
+
+/* Presses Tab (or Shift-Tab), and waits until the view has asked the page. */
+static void tab_press(_TestTabView *v, BOOL shift)
+{
+  unichar c = shift ? NSBackTabCharacter : NSTabCharacter;
+  NSString *chars = [NSString stringWithCharacters:&c length:1];
+  NSUInteger asked = [v->questions count];
+  [v keyDown:[NSEvent keyEventWithType:NSKeyDown
+                              location:NSZeroPoint
+                         modifierFlags:shift ? NSShiftKeyMask : 0
+                             timestamp:0
+                          windowNumber:0
+                               context:nil
+                            characters:chars
+           charactersIgnoringModifiers:chars
+                             isARepeat:NO
+                               keyCode:0]];
+  NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:2];
+  while ([v->questions count] == asked && [limit timeIntervalSinceNow] > 0) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  }
+}
+
+static void tab_answer(_TestTabView *v, NSUInteger i, NSString *hasFocus)
+{
+  if (i >= [v->questions count]) return;
+  void (^handler)(id, NSError *) = [v->questions objectAtIndex:i];
+  handler(hasFocus, nil);
+}
+
+static void tab_wait(NSTimeInterval t)
+{
+  NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:t];
+  while ([limit timeIntervalSinceNow] > 0) {
+    [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                             beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  }
+}
+
+static void test_WKWebView_tabLateAnswers(void)
+{
+  fprintf(stderr, "[test_WKWebView_tabLateAnswers]\n");
+  int first;
+  for (first = 0; first < 2; first++) {
+    BOOL shift = (first == 1);
+    NSString *own = shift ? @"previous" : @"next";
+    NSString *other = shift ? @"next" : @"previous";
+
+    /* One key, as a control. */
+    _TestTabView *v = tab_view();
+    tab_press(v, shift);
+    EXPECT([v->questions count] == 1, "the page is asked after a Tab");
+    tab_answer(v, 0, @"false");
+    EXPECT([v->testWindow->moves isEqual:[NSArray arrayWithObject:own]],
+            "a Tab out of the page goes its own way");
+
+    /* Then the opposite key, before the first one's answer. */
+    v = tab_view();
+    tab_press(v, shift);
+    tab_press(v, !shift);
+    EXPECT([v->questions count] == 2, "each Tab asks the page");
+    tab_answer(v, 0, @"false");
+    EXPECT([v->testWindow->moves count] == 0,
+            "a late answer about an earlier Tab doesn't move the focus");
+    tab_answer(v, 1, @"false");
+    EXPECT([v->testWindow->moves isEqual:[NSArray arrayWithObject:other]],
+            "nor stop the newer Tab from moving it, its own way");
+
+    /* Three alternating keys, answered in the opposite order. */
+    v = tab_view();
+    tab_press(v, shift);
+    tab_press(v, !shift);
+    tab_press(v, shift);
+    tab_answer(v, 2, @"false");
+    tab_answer(v, 1, @"false");
+    tab_answer(v, 0, @"false");
+    EXPECT([v->testWindow->moves isEqual:[NSArray arrayWithObject:own]],
+            "of alternating Tabs, only the last moves the focus, once");
+
+    /* A late "still has focus" starts no more checks. */
+    v = tab_view();
+    tab_press(v, shift);
+    tab_press(v, !shift);
+    tab_answer(v, 0, @"true");
+    tab_wait(0.3);
+    EXPECT([v->questions count] == 2,
+            "a late answer about an earlier Tab starts no checks");
+
+    /* The focus leaves and comes back before the answer. */
+    v = tab_view();
+    tab_press(v, shift);
+    v->testWindow->firstResponder = nil;
+    [v resignFirstResponder];
+    v->testWindow->firstResponder = v;
+    [v becomeFirstResponder];
+    tab_answer(v, 0, @"false");
+    EXPECT([v->testWindow->moves count] == 0,
+            "an answer from before the view lost focus doesn't move it");
+  }
+}
+
 int main(int argc, const char *argv[])
 {
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -930,12 +1253,15 @@ int main(int argc, const char *argv[])
   test_WKPDFConfiguration_copy();
   test_WKFindConfiguration_copy();
   test_WKFindResult();
+  test_WKWebView_findSelectorNames();
+  test_WKWebView_downloadResponseMatching();
   test_WKUserScript_defaults();
   test_WKContentWorld_defaultClient();
   test_WKUserContentController_ruleList();
   test_WKUserContentController_ruleListChanges();
   test_WKWebView_navigationPolicy();
   test_WKWebView_textInputClient();
+  test_WKWebView_tabLateAnswers();
   test_WKContentRuleListStore();
   test_WKWebpagePreferences();
   test_WKDownload();

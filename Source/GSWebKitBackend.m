@@ -101,6 +101,7 @@ NSString * const GSWebKitMouseTargetIsSelection = @"GSWebKitMouseTargetIsSelecti
 {
   (void)p; (void)dx; (void)dy; (void)m; (void)t;
 }
+- (void)setFocused:(BOOL)f                          { (void)f; }
 - (void)dispatchKeyCode:(uint32_t)k pressed:(BOOL)pr
                 modifiers:(uint32_t)m timestamp:(uint32_t)t
 {

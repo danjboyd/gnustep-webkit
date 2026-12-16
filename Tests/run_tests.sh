@@ -733,6 +733,361 @@ HTML
 }
 
 # =====================================================================
+test_save_panel() {
+  echo "[test_save_panel]"
+  # A download nobody handles asks where to save, with its name filled in.
+  cat > "$TMP/spserver.py" <<'PYEOF'
+import http.server, sys
+NAMES = {"/named": 'attachment; filename="note.txt"',
+         "/path": 'attachment; filename="../../up.txt"',
+         "/unnamed/": "attachment",
+         "/file.txt": "attachment",
+         "/utf8": "attachment; filename*=UTF-8''r%C3%A9sum%C3%A9%201.txt"}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        page = self.path.startswith("/page")
+        body = b"<title>" + self.path.encode() + b"</title>" if page else b"harmless text\n"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html" if page else "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        if self.path in NAMES: self.send_header("Content-Disposition", NAMES[self.path])
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_port))
+s.serve_forever()
+PYEOF
+  rm -f "$TMP/spport"
+  python3 "$TMP/spserver.py" "$TMP/spport" &
+  local server=$! i=0 before
+  while [ ! -s "$TMP/spport" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  local base="http://127.0.0.1:$(cat "$TMP/spport")" dir="$TMP/saved"
+  mkdir -p "$dir"
+  if ! WKDEMO_SAVE_PANEL=1 setup_demo savepanel; then
+    kill $server; FAIL=$((FAIL+1)); return
+  fi
+  # What the save panel shows, once it's up.
+  panel() {
+    local n=0 out=""
+    while [ $n -lt 30 ]; do
+      before=$(grep -c '^WKDEMO_PANEL:' "$TEST_LOG")
+      send_cmd "PANEL"
+      sleep 0.2
+      out=$(grep '^WKDEMO_PANEL:' "$TEST_LOG" | tail -n +$((before+1)) | tail -n 1)
+      case "$out" in ""|*" none") ;; *) break;; esac
+      n=$((n+1))
+    done
+    echo "${out#WKDEMO_PANEL: }"
+  }
+  panel_gone() { before=$(grep -c '^WKDEMO_PANEL:' "$TEST_LOG"); send_cmd "PANEL"; sleep 0.5; grep '^WKDEMO_PANEL:' "$TEST_LOG" | tail -n +$((before+1)) | tail -n 1; }
+  saved() { local n=0; while [ ! -s "$dir/$1" ] && [ $n -lt 30 ]; do sleep 0.1; n=$((n+1)); done; cat "$dir/$1" 2>/dev/null; }
+
+  send_cmd "GOTO $base/page1"; wait_for "WKDEMO_LOADED: $base/page1" 10
+  send_cmd "GOTO $base/named"
+  assert_eq "the panel has the attachment's name, and OK is on" "$(panel)" "note.txt ok=1"
+  send_cmd "PANEL_CANCEL"; sleep 0.5
+  assert_eq "Cancel closes it" "$(panel_gone)" "WKDEMO_PANEL: none"
+  assert_eq "and leaves the page, still working" "$(eval_js "document.title + (6*7)")" "string /page142"
+
+  send_cmd "GOTO $base/named"
+  assert_eq "asked again, the name is there again" "$(panel)" "note.txt ok=1"
+  send_cmd "PANEL_OK $dir"
+  assert_eq "OK saves it under that name" "$(saved note.txt)" "harmless text"
+
+  send_cmd "GOTO $base/file.txt"
+  assert_eq "no name given: the address's" "$(panel)" "file.txt ok=1"
+  send_cmd "PANEL_OK $dir"
+  assert_eq "which saves too" "$(saved file.txt)" "harmless text"
+
+  send_cmd "GOTO $base/unnamed/"
+  local name=$(panel)
+  assert_match "no name at all: a fallback" "$name" '^[^ /]+ ok=1$'
+  echo "  (the fallback is ${name% ok=1})"
+  send_cmd "PANEL_CANCEL"; sleep 0.5
+
+  send_cmd "GOTO $base/path"
+  assert_match "a name with directories loses them" "$(panel)" '^[^/]*up\.txt ok=1$'
+  send_cmd "PANEL_CANCEL"; sleep 0.5
+
+  send_cmd "GOTO $base/utf8"
+  assert_eq "a name with accents and a space" "$(panel)" "résumé 1.txt ok=1"
+  send_cmd "PANEL_OK $dir"
+  assert_eq "saves under it" "$(saved 'résumé 1.txt')" "harmless text"
+
+  send_cmd "GOTO $base/page2"; wait_for "WKDEMO_LOADED: $base/page2" 10
+  assert_eq "ordinary pages still load" "$(eval_js "document.title")" "string /page2"
+  assert_eq "only the accepted files were saved" "$(ls "$dir" | wc -l)" "3"
+  teardown_demo
+  kill $server 2>/dev/null; wait $server 2>/dev/null
+}
+
+test_content_blocking() {
+  echo "[test_content_blocking]"
+  # Mail's reader, with its rule: a rule list blocks http(s), so a message's remote
+  # images send nothing until the list is removed and the message is
+  # loaded again.  The local server's log says what was really sent.
+  mkdir -p "$TMP/rules"
+  cat > "$TMP/imgserver.py" <<'PYEOF'
+import base64, http.server, sys
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(sys.argv[2], "a") as f: f.write(self.path + "\n")
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(PNG)))
+        self.end_headers()
+        self.wfile.write(PNG)
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_port))
+s.serve_forever()
+PYEOF
+  rm -f "$TMP/imgport"; : > "$TMP/imgreq"
+  python3 "$TMP/imgserver.py" "$TMP/imgport" "$TMP/imgreq" &
+  local server=$! i=0
+  while [ ! -s "$TMP/imgport" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  local base="http://127.0.0.1:$(cat "$TMP/imgport")"
+  local dot="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+  # What the page shows: the remote image's width, then the inline one's.
+  local widths="['r','i'].map(function(n){return document.getElementById(n).naturalWidth}).join()"
+  page() { echo "HTML <title>$1</title><img id=r src='$base/img-$1.png'><img id=i src='$dot'><p style='background:url($base/css-$1.png)'>x"; }
+  reqs() { grep -c -- "-$1.png" "$TMP/imgreq"; }
+  # The page is in, and both images have loaded or failed.
+  settle() {
+    local n=0
+    while [ $n -lt 50 ]; do
+      case "$(eval_js "document.title + [].every.call(document.images, function(m){return m.complete}) + document.readyState")" in
+        "string $1truecomplete") sleep 1; return 0;;
+      esac
+      sleep 0.1; n=$((n+1))
+    done
+    return 1
+  }
+
+  if ! WKDEMO_CONTENT_JS=0 WKDEMO_RULES_DIR="$TMP/rules" \
+       WKDEMO_RULES='[{"trigger":{"url-filter":"^https?:"},"action":{"type":"block"}}]' \
+       setup_demo blocking; then
+    kill $server; FAIL=$((FAIL+1)); return
+  fi
+  assert_eq "the rule list compiles" "$(grep '^WKDEMO_RULES' "$TEST_LOG")" "WKDEMO_RULES: ok"
+
+  send_cmd "$(page blocked)"; settle blocked
+  assert_eq "blocked: the message shows, with its inline image only" "$(eval_js "document.title + ' ' + $widths")" "string blocked 0,1"
+  assert_eq "blocked: nothing was requested" "$(cat "$TMP/imgreq")" ""
+
+  send_cmd "$(page again)"; settle again
+  assert_eq "blocked: nor for the next message" "$(eval_js "document.title + ' ' + $widths") $(wc -l < "$TMP/imgreq")" "string again 0,1 0"
+
+  send_cmd "RULES_CLEAR"; wait_for "ACK: RULES_CLEAR" 5; sleep 1
+  assert_eq "removing the list alone requests nothing" "$(cat "$TMP/imgreq")" ""
+
+  send_cmd "$(page allowed)"; settle allowed
+  assert_eq "allowed: the remote image shows" "$(eval_js "document.title + ' ' + $widths")" "string allowed 1,1"
+  assert_eq "allowed: the image and the background were requested" "$(reqs allowed)" "2"
+  assert_eq "allowed: nothing from the blocked messages" "$(( $(reqs blocked) + $(reqs again) ))" "0"
+
+  # The next message has its own view, with the same list.
+  send_cmd "NEW_VIEW"; wait_for "ACK: NEW_VIEW" 5
+  send_cmd "$(page next)"; settle next
+  assert_eq "allowing one message doesn't allow the next" "$(eval_js "document.title + ' ' + $widths") $(reqs next)" "string next 0,1 0"
+  send_cmd "RULES_CLEAR"   # and, like Mail, load straight away
+  send_cmd "$(page next2)"; settle next2
+  assert_eq "which can then be allowed too" "$(eval_js "document.title + ' ' + $widths") $(reqs next2)" "string next2 1,1 2"
+  teardown_demo
+
+  # Without a rule list the same page does reach the server, so silence
+  # above means blocked.
+  if ! WKDEMO_CONTENT_JS=0 setup_demo noblocking; then kill $server; FAIL=$((FAIL+1)); return; fi
+  send_cmd "$(page plain)"; settle plain
+  assert_eq "no rule list: the image is requested and shows" "$(eval_js "document.title + ' ' + $widths") $(reqs plain)" "string plain 1,1 2"
+  teardown_demo
+  kill $server 2>/dev/null; wait $server 2>/dev/null
+}
+
+test_accessibility_tree() {
+  echo "[test_accessibility_tree]"
+  # WebKit's own accessibility (AT-SPI) tree for a read-only page with
+  # its scripts off, as Mail shows a message.  Only the page: GNUstep
+  # doesn't put the app itself on the accessibility bus, so a screen
+  # reader can't get here yet.  The bus is a private one.
+  if ! command -v dbus-daemon >/dev/null || ! python3 -c 'from gi.repository import Gio' 2>/dev/null; then
+    echo "  SKIP: needs dbus-daemon and python3-gi"
+    return
+  fi
+  cat > "$TMP/a11y.py" <<'PYEOF'
+import sys
+from gi.repository import Gio, GLib
+ACC = "org.a11y.atspi.Accessible"
+F = Gio.DBusConnectionFlags
+bus = Gio.DBusConnection.new_for_address_sync(
+    sys.argv[1], F.AUTHENTICATION_CLIENT | F.MESSAGE_BUS_CONNECTION, None, None)
+def call(name, path, iface, method, sig=None, *args):
+    return bus.call_sync(name, path, iface, method, GLib.Variant(sig, args) if sig else None,
+                         None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
+def prop(o, name):
+    return call(*o, "org.freedesktop.DBus.Properties", "Get", "(ss)", ACC, name)[0]
+def walk(o):
+    ifaces = call(*o, ACC, "GetInterfaces")[0]
+    text = uri = ""
+    if "org.a11y.atspi.Text" in ifaces:
+        text = call(*o, "org.a11y.atspi.Text", "GetText", "(ii)", 0, -1)[0]
+    role = call(*o, ACC, "GetRoleName")[0]
+    if role == "link":
+        uri = call(*o, "org.a11y.atspi.Hyperlink", "GetURI", "(i)", 0)[0]
+    level = call(*o, ACC, "GetAttributes")[0].get("level", "")
+    print("|".join([role + level, prop(o, "Name"), text, uri]))
+    for child in call(*o, ACC, "GetChildren")[0]:
+        walk(child)
+DBUS = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
+for name in call(*DBUS, "ListNames")[0]:
+    if ".WebProcess-" in name:
+        for item in call(name, "/org/a11y/atspi/cache", "org.a11y.atspi.Cache", "GetItems")[0]:
+            if item[0][1].startswith("/org/a11y/webkit/") and item[2][1] == "/org/a11y/atspi/null":
+                walk(item[0])
+PYEOF
+  local bus="unix:path=$TMP/a11y-bus" i=0
+  dbus-daemon --session --nofork --nopidfile --address="$bus" >/dev/null 2>&1 &
+  local daemon=$!
+  while [ ! -S "$TMP/a11y-bus" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  if ! AT_SPI_BUS_ADDRESS="$bus" WKDEMO_CONTENT_JS=0 setup_demo a11y; then
+    kill $daemon; FAIL=$((FAIL+1)); return
+  fi
+  # The tree, once the page with this title is in it.
+  tree() {
+    local n=0 out=""
+    while [ $n -lt 25 ]; do
+      out=$(python3 "$TMP/a11y.py" "$bus" 2>&1)
+      case "$out" in *"document web|$1|"*) break;; esac
+      sleep 0.2; n=$((n+1))
+    done
+    echo "$out"
+  }
+  has() { assert_eq "$1" "$(echo "$T" | grep -cxF -- "$2")" "1"; }
+  local T
+  send_cmd "HTML <!doctype html><html lang=en><title>Statement</title><div style='display:none'>hidden preview</div><h1>Your statement</h1><p>It is <b>ready</b> to read.</p><h2>Next</h2><a id=l href='https://example.org/view'>View it</a><img alt='Company logo' src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'>"
+  T=$(tree Statement)
+  assert_match "the document has the message's title" "$T" "document web\|Statement\|"
+  has "a heading, with its level" "heading1|Your statement|Your statement|"
+  has "a lower heading" "heading2|Next|Next|"
+  has "a paragraph's whole text" "paragraph||It is ready to read.|"
+  has "a link, with its address" "link|View it|View it|https://example.org/view"
+  has "an image's description" "image|Company logo||"
+  assert_eq "hidden text is left out" "$(echo "$T" | grep -c hidden)" "0"
+  send_cmd "HTML <title>Second</title><h1>Another message</h1>"
+  T=$(tree Second)
+  has "the next message replaces it" "heading1|Another message|Another message|"
+  assert_eq "and the first has gone" "$(echo "$T" | grep -c statement)" "0"
+  teardown_demo
+  kill $daemon 2>/dev/null; wait $daemon 2>/dev/null
+}
+
+test_keyboard_reading() {
+  echo "[test_keyboard_reading]"
+  # A read-only page with its own scripts off (as Mail shows a message)
+  # is usable from the keyboard: scroll, move between links, follow one.
+  WKDEMO_CONTENT_JS=0 setup_demo keyboard || return
+  send_cmd "GOTO data:text/html,$(encode '<!doctype html><html lang=en><title>m</title><body><a id=l1 href="myapp://x/one">one</a><p id=mid>text</p><a id=l2 href="myapp://x/cancel-me">two</a><div style="height:3000px">tall</div>')"
+  wait_for "WKDEMO_LOADED: data:" 10 || { echo "  page never loaded"; teardown_demo; FAIL=$((FAIL+1)); return; }
+  local wid
+  wid=$(DISPLAY=$XDISP xdotool search --name "GNUstep WebKit Demo" | head -n 1)
+  DISPLAY=$XDISP xdotool windowmove "$wid" 0 0 2>/dev/null
+  DISPLAY=$XDISP xdotool mousemove --sync 400 400 click 1
+  sleep 0.5
+  press() { DISPLAY=$XDISP xdotool key --clearmodifiers "$1"; sleep 0.7; }
+  local focus='document.activeElement.id'
+  press Next
+  assert_match "Page Down scrolls" "$(eval_js 'scrollY')" '^number [1-9]'
+  press End
+  assert_match "End goes to the bottom" "$(eval_js 'String(scrollY + innerHeight >= document.documentElement.scrollHeight - 2)')" 'true'
+  press Home
+  assert_eq "Home goes to the top" "$(eval_js 'scrollY')" "number 0"
+  # Start from the top of the page, not from where the click was.
+  eval_js "document.getElementById('l1').focus()" >/dev/null
+  press Tab
+  assert_eq "Tab goes to the next link" "$(eval_js "$focus")" "string l2"
+  assert_match "the focused link shows it" "$(eval_js 'getComputedStyle(document.activeElement).outlineStyle')" '^string (auto|solid)'
+  press shift+Tab
+  assert_eq "Shift-Tab goes back" "$(eval_js "$focus")" "string l1"
+  press Tab
+  press Return
+  wait_for "WKDEMO_POLICY: 0 myapp://x/cancel-me" 5
+  assert_match "Return follows the link, through the app's policy" "$(grep POLICY "$TEST_LOG")" "0 myapp://x/cancel-me"
+  teardown_demo
+}
+
+test_views_released() {
+  echo "[test_views_released]"
+  # Mail makes a new web view for each message.  Each one's scheme
+  # requests go to its own handler, and a view that's gone takes its
+  # web process with it.
+  setup_demo views || return
+  children() { sleep 2; pgrep -c -P "$TEST_PID"; }
+  local n first served=""
+  for n in 1 2 3 4 5 6; do
+    send_cmd "NEW_VIEW"; wait_for "ACK: NEW_VIEW" 5
+    send_cmd "GOTO myapp://view/$n"
+    wait_for "WKDEMO_LOADED: myapp://view/$n" 10
+    sleep 0.3
+    served="$served $(eval_js "document.getElementById('view').textContent" | sed 's/^string //')"
+    [ $n = 1 ] && first=$(children)
+  done
+  assert_eq "each view's requests go to its own handler, with the view" \
+    "$served" " 1 view 2 view 3 view 4 view 5 view 6 view"
+  local last=$(children)
+  assert_eq "replaced views don't leave web processes behind" \
+    "$([ "$last" -le "$first" ] && echo yes || echo "no: $first after one view, $last after six")" "yes"
+  teardown_demo
+}
+
+test_tab_leaves_page() {
+  echo "[test_tab_leaves_page]"
+  # Tab past the page's last link goes to the window's next control, and
+  # Shift-Tab past the first to the previous one (page scripts off).
+  WKDEMO_CONTENT_JS=0 setup_demo tabs || return
+  responder() {
+    local n=$(grep -c WKDEMO_RESPONDER "$TEST_LOG") i=0
+    send_cmd "RESPONDER"
+    while [ "$(grep -c WKDEMO_RESPONDER "$TEST_LOG")" = "$n" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done
+    grep WKDEMO_RESPONDER "$TEST_LOG" | tail -n 1 | sed 's/.*: //'
+  }
+  press() { DISPLAY=$XDISP xdotool key --clearmodifiers "$1"; sleep 1; }
+  load() {
+    send_cmd "GOTO data:text/html,$(encode "<!doctype html><title>$1</title>$2")"
+    local i=0
+    while [ "$(eval_js document.title)" != "string $1" ] && [ $i -lt 20 ]; do sleep 0.3; i=$((i+1)); done
+    sleep 0.5
+  }
+  load links '<a id=l1 href="myapp://x/one">one</a> <a id=l2 href="myapp://x/two">two</a>'
+  local wid
+  wid=$(DISPLAY=$XDISP xdotool search --name "GNUstep WebKit Demo" | head -n 1)
+  DISPLAY=$XDISP xdotool windowmove "$wid" 0 0 2>/dev/null
+  DISPLAY=$XDISP xdotool mousemove --sync 400 400 click 1
+  sleep 0.5
+  send_cmd "FOCUS_PAGE"; sleep 0.3
+  eval_js "document.getElementById('l1').focus()" >/dev/null
+  press Tab
+  assert_eq "Tab between links stays in the page" "$(responder) $(eval_js 'document.activeElement.id')" "page string l2"
+  press Tab
+  assert_eq "Tab from the last link leaves the page" "$(responder)" "after"
+  send_cmd "FOCUS_PAGE"; sleep 0.3
+  eval_js "document.getElementById('l2').focus()" >/dev/null
+  press shift+Tab
+  assert_eq "Shift-Tab between links stays in the page" "$(responder) $(eval_js 'document.activeElement.id')" "page string l1"
+  press shift+Tab
+  assert_eq "Shift-Tab from the first link leaves the page" "$(responder)" "before"
+  press Tab
+  assert_eq "Tab comes back to the page" "$(responder)" "page"
+  press Tab
+  assert_match "and Tab then reaches a link" "$(responder) $(eval_js 'document.activeElement.id')" "^page string l[12]"
+  load nolinks '<p>nothing to focus'
+  send_cmd "FOCUS_PAGE"; sleep 0.3
+  press Tab
+  assert_eq "a page with no links doesn't trap Tab" "$(responder)" "after"
+  teardown_demo
+}
+
 test_downloads() {
   echo "[test_downloads]"
   # Real downloads from a local server, which sends slow-* files at
@@ -741,7 +1096,20 @@ test_downloads() {
 import http.server, sys, time
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/moved.bin":
+            self.send_response(302)
+            self.send_header("Location", "/redirected.bin")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         self.send_response(200)
+        if self.path == "/page2":
+            body = b"<a id=a href='/late.bin' download>x</a>"
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/page":
             body = b"<a id=a href='/link%20%C3%A9.txt' download>x</a>"
             self.send_header("Content-Type", "text/html")
@@ -787,6 +1155,12 @@ PYEOF
   assert_match "an existing file is not replaced" "$(cat "$TEST_LOG")" "DOWNLOAD_FAILED"
   assert_eq "a failure is not also a finish" "$(grep -c DOWNLOAD_FINISHED "$TEST_LOG")" "1"
 
+  send_cmd "GOTO $base/moved.bin"
+  wait_for "WKDEMO_DOWNLOAD_STARTED: .*redirected.bin|WKDEMO_DOWNLOAD_STARTED: .*moved.bin" 10
+  assert_match "a redirected response's download is still the response's" \
+    "$(grep 'DOWNLOAD_STARTED: .*\(moved\|redirected\).bin' "$TEST_LOG")" "^WKDEMO_DOWNLOAD_STARTED: response "
+  echo "  redirected: $(grep 'DOWNLOAD_STARTED: .*\(moved\|redirected\).bin' "$TEST_LOG")"
+
   send_cmd "GOTO $base/later.bin"
   wait_for "DOWNLOAD_NAME: later" 10; sleep 2
   assert_eq "a destination given later" "$(size later.bin)" "1000"
@@ -794,9 +1168,38 @@ PYEOF
   send_cmd "GOTO $base/page"
   wait_for "WKDEMO_LOADED: $base" 10
   eval_js "document.getElementById('a').click()" >/dev/null
-  wait_for "DOWNLOAD_STARTED: action" 10; sleep 1
-  assert_match "a download link becomes a download" "$(grep DOWNLOAD_STARTED "$TEST_LOG")" "action "
+  wait_for "DOWNLOAD_STARTED: action .*link" 10; sleep 1
+  assert_match "a download link becomes a download" "$(grep 'DOWNLOAD_STARTED: .*link' "$TEST_LOG")" "action "
   assert_eq "a name with a space and an accent" "$(size 'link é.txt')" "1000"
+
+  # A response's download reported after the next navigation started
+  # is still the response's.
+  send_cmd "GOTO $base/race.bin"
+  wait_for "WKDEMO_RESPONSE: .*race.bin" 10
+  send_cmd "GOTO $base/page2"
+  wait_for "WKDEMO_LOADED: $base/page2" 10; sleep 1
+  echo "  race: $(grep 'DOWNLOAD_STARTED: .*race.bin' "$TEST_LOG")"
+  assert_match "a download whose page was left at once is still the response's" \
+    "$(grep 'DOWNLOAD_STARTED: .*race.bin' "$TEST_LOG")" '^WKDEMO_DOWNLOAD_STARTED: response '
+
+  # A Download answered after the load was stopped, then a download of
+  # the same URL from a link: the link's is an action's.
+  send_cmd "GOTO $base/late.bin"
+  wait_for "WKDEMO_RESPONSE: .*late.bin" 10
+  send_cmd "STOP"
+  wait_for "WKDEMO_RESPONSE_LATE" 5; sleep 1
+  assert_match "a Download answered after a stop still starts, as the response's" \
+    "$(grep 'DOWNLOAD_STARTED: .*late.bin' "$TEST_LOG" || echo 'no download')" '^WKDEMO_DOWNLOAD_STARTED: response '
+
+  local before=$(grep -c 'DOWNLOAD_STARTED: .*late.bin' "$TEST_LOG")
+  send_cmd "GOTO $base/page2"
+  wait_for "WKDEMO_LOADED: $base/page2" 10
+  eval_js "document.getElementById('a').click()" >/dev/null
+  sleep 2
+  echo "  link: $(grep 'DOWNLOAD_STARTED: .*late.bin' "$TEST_LOG" | tail -n +$((before+1)))"
+  assert_match "the link's download of that URL is an action's" \
+    "$(grep 'DOWNLOAD_STARTED: .*late.bin' "$TEST_LOG" | tail -n +$((before+1)) | head -1)" \
+    '^WKDEMO_DOWNLOAD_STARTED: action '
 
   local ends=$(grep -cE 'DOWNLOAD_(FAILED|FINISHED)' "$TEST_LOG")
   send_cmd "GOTO $base/refuse.bin"
@@ -1243,17 +1646,24 @@ px = d[hs + ncol * 12:]
 if bpp not in (24, 32): print("bpp", bpp); sys.exit()
 n = bpp // 8
 big = order != 0
-rows = []
+def at(x, y):
+    o = y * bpl + x * n
+    return int.from_bytes(px[o:o + n], "big" if big else "little") & 0xffffff
+# The first row with a run of red: walk down its middle column.
 for y in range(ht):
-    line = px[y * bpl:(y + 1) * bpl]
-    r = b = 0
-    for x in range(0, w, 8):
-        v = int.from_bytes(line[x * n:x * n + n], "big" if big else "little") & 0xffffff
-        if v == 0xff0000: r += 1
-        elif v == 0x0000ff: b += 1
-    if r > 20: rows.append("red")
-    elif b > 20: rows.append("blue")
-print((rows[0] + " " + rows[-1]) if rows else "none")
+    xs = [x for x in range(0, w, 4) if at(x, y) == 0xff0000]
+    if len(xs) > 20: break
+else:
+    print("none"); sys.exit()
+x = xs[len(xs) // 2]
+runs = []
+for yy in range(y, ht):
+    c = at(x, yy)
+    if runs and runs[-1][0] == c: runs[-1][1] += 1
+    else: runs.append([c, 1])
+names = {0xff0000: "red", 0x0000ff: "blue"}
+out = [names.get(c, "%06x" % c) for c, k in runs if k >= 5][:3]
+print(" ".join(out))
 '
 }
 
@@ -1271,9 +1681,131 @@ test_frame_orientation() {
 
   local got
   got=$(xwd_colors)
-  echo "  top and bottom colour rows: $got"
-  assert_eq "page top (red) drawn above its bottom (blue)" "$got" "red blue"
+  echo "  colour runs down the page: $got"
+  assert_match "page top (red) drawn above its bottom (blue)" "$got" '^red blue'
 
+  teardown_demo
+}
+
+# Without a background, the page's transparent parts show the window
+# behind it, and its opaque parts are still the right way up.
+test_transparent_background() {
+  echo "[test_transparent_background]"
+  setup_demo transparent || return
+
+  send_cmd "BACKGROUND off"
+  local html='<!doctype html><html style="background:transparent"><body style="margin:0;background:transparent">
+<div style="height:150px;background:#f00"></div><div style="height:150px"></div>
+<div style="height:150px;background:#00f"></div></body></html>'
+  send_cmd "GOTO data:text/html;charset=utf-8,$(encode "$html")"
+  if ! wait_for "WKDEMO_LOADED:" 15; then
+    echo "  page never loaded"; FAIL=$((FAIL+1)); teardown_demo; return
+  fi
+  sleep 1
+
+  local got
+  got=$(xwd_colors)
+  echo "  colour runs down the page: $got"
+  assert_match "red, then the window behind (not white or black), then blue" \
+    "$got" '^red [0-9a-f]{6} blue$'
+  local gap; gap=$(echo "$got" | cut -d' ' -f2)
+  case "$gap" in ffffff|000000) gap="bad $gap" ;; *) gap=ok ;; esac
+  assert_eq "the gap is neither white nor black" "$gap" ok
+
+  # A new size makes a new blend cache; turning the background on drops
+  # it, and off again makes another.
+  send_cmd "RESIZE 900 650"
+  sleep 1
+  got=$(xwd_colors)
+  echo "  after a resize: $got"
+  assert_match "after a resize: red, the window behind, blue" "$got" '^red [0-9a-f]{6} blue$'
+  send_cmd "BACKGROUND on"
+  sleep 1
+  got=$(xwd_colors)
+  echo "  background on: $got"
+  assert_match "background on: the gap is the page's white" "$got" '^red ffffff blue$'
+  send_cmd "BACKGROUND off"
+  sleep 1
+  got=$(xwd_colors)
+  echo "  background off again: $got"
+  gap=$(echo "$got" | cut -d' ' -f2)
+  case "$gap" in ffffff|000000) gap="bad $gap" ;; *) gap=ok ;; esac
+  assert_match "background off again: red, gap, blue" "$got" '^red [0-9a-f]{6} blue$'
+  assert_eq "background off again: the gap is the window behind" "$gap" ok
+  teardown_demo
+}
+
+# =====================================================================
+# decidePolicyForNavigationResponse: a frame's response is marked main
+# or not, and a Cancel given after the call returns stops the load: the
+# page stays, and the app hears the provisional navigation failed.
+test_navigation_response() {
+  echo "[test_navigation_response]"
+  setup_demo navresp || return
+
+  send_cmd "GOTO myapp://resp/first"
+  if ! wait_for "WKDEMO_LOADED: myapp://resp/first" 10; then
+    echo "  first page never loaded"; FAIL=$((FAIL+1)); teardown_demo; return
+  fi
+  assert_match "the main frame's response is asked about, as main" \
+    "$(grep '^WKDEMO_RESPONSE: .*myapp://resp/first' "$TEST_LOG" | head -1)" \
+    '^WKDEMO_RESPONSE: main=1 show=1 myapp://resp/first$'
+
+  eval_js "var f=document.createElement('iframe');f.src='myapp://resp/frame';document.body.appendChild(f);1" >/dev/null
+  wait_for "WKDEMO_RESPONSE: .*myapp://resp/frame" 10
+  assert_match "a subframe's response is asked about, not as main" \
+    "$(grep '^WKDEMO_RESPONSE: .*myapp://resp/frame' "$TEST_LOG" | head -1)" \
+    '^WKDEMO_RESPONSE: main=0 show=1 myapp://resp/frame$'
+
+  send_cmd "GOTO myapp://resp/cancel-response"
+  wait_for "WKDEMO_FAIL: provisional" 10
+  assert_match "the cancelled response was asked about" \
+    "$(grep -c '^WKDEMO_RESPONSE: main=1 show=1 myapp://resp/cancel-response$' "$TEST_LOG")" '^1$'
+  assert_eq "the app hears the load was interrupted by policy (WebKitErrorDomain 102), as on macOS" \
+    "$(grep '^WKDEMO_FAIL: provisional' "$TEST_LOG" | head -1)" 'WKDEMO_FAIL: provisional WebKitErrorDomain 102'
+  sleep 0.5
+  assert_eq "the cancelled page never loads" \
+    "$(grep -c 'WKDEMO_LOADED: myapp://resp/cancel-response' "$TEST_LOG")" "0"
+  assert_match "the first page stays" "$(eval_js "location.href")" 'myapp://resp/first'
+
+  teardown_demo
+}
+
+# =====================================================================
+# Drawing frames makes no X windows: GNUstep's -drawInRect:...hints:
+# makes one per frame, and that is slow on a real display.  Counts
+# XCreateWindow calls with an LD_PRELOAD shim during a CSS animation,
+# with and without a background, and across a resize and background
+# toggles (which may make one cache window each).
+test_draw_windows() {
+  echo "[test_draw_windows]"
+  local shim="$TMP/xcw.so" cc="${CC:-cc}"
+  if ! "$cc" -shared -fPIC -o "$shim" "$REPO/Tests/Support/xcreatewindow-count.c" -ldl 2>/dev/null; then
+    echo "  SKIP: can't build the XCreateWindow shim with $cc"; return
+  fi
+  LD_PRELOAD="$shim" setup_demo drawwin || return
+  local html='<!doctype html><html style="background:transparent"><body style="margin:0;background:transparent">
+<style>@keyframes m{from{margin-left:0}to{margin-left:300px}}</style>
+<div style="height:150px;width:200px;background:#f00;animation:m 0.5s infinite alternate"></div></body></html>'
+  send_cmd "GOTO data:text/html;charset=utf-8,$(encode "$html")"
+  wait_for "WKDEMO_LOADED:" 15
+  sleep 1
+  count() { grep -c XCW_COUNT "$TEST_LOG"; }
+  local a b
+  a=$(count); sleep 2; b=$(count)
+  assert_eq "with a background, 2 s of animation make no windows" "$((b-a))" 0
+  send_cmd "BACKGROUND off"; sleep 1
+  a=$(count); sleep 2; b=$(count)
+  assert_eq "without one, 2 s of animation make no windows" "$((b-a))" 0
+  a=$(count)
+  send_cmd "RESIZE 900 650"; sleep 1
+  send_cmd "BACKGROUND on"; sleep 1
+  send_cmd "BACKGROUND off"; sleep 1
+  b=$(count)
+  echo "  resize and background toggles: $((b-a)) windows"
+  assert_match "a resize and toggles make at most one window each" "$((b-a))" '^[0-3]$'
+  a=$(count); sleep 2; b=$(count)
+  assert_eq "after them, 2 s of animation make no windows" "$((b-a))" 0
   teardown_demo
 }
 
@@ -1281,12 +1813,12 @@ test_frame_orientation() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads views_released tab_leaves_page keyboard_reading accessibility_tree content_blocking save_panel \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \
               window_size_propagation promise_resolution dom_storage \
-              cookie_roundtrip snapshot frame_orientation}"
+              cookie_roundtrip snapshot frame_orientation transparent_background navigation_response draw_windows}"
 start_xvfb
 
 for t in $TESTS; do

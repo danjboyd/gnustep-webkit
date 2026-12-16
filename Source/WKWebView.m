@@ -110,7 +110,15 @@ static int GSWK_TraceEvents(void)
   /* In-flight navigation token; returned from load... and threaded
    * through delegate callbacks. */
   WKNavigation *_currentNavigation;
-  WKNavigationResponse *_downloadResponse;   /* answered Download; its download is about to start */
+  /* Responses answered Download whose downloads haven't started, oldest
+   * first.  Each is used once, by the first download of its URL; the
+   * rest are dropped when a new navigation starts or loading stops.
+   * By URL because WPE 2.48 gives nothing better: the download carries
+   * a new WebKitURIRequest and no ID.  See README, Limitations. */
+  NSMutableArray *_downloadResponses;
+  BOOL _tabBackwards;    /* -_leavePageIfTabbedOut: */
+  int _tabChecks;
+  NSUInteger _tabOperation;   /* which Tab; a late answer about an earlier one is ignored */
   uint64_t      _navigationCounter;
 
   /* Bitmask of buttons currently held.  WPE expects these bits ORed
@@ -140,6 +148,18 @@ static int GSWK_TraceEvents(void)
   /* NO: the engine paints no background and the view is not opaque
    * (KVC drawsBackground, as on macOS). */
   BOOL _drawsBackground;
+
+  /* Without a background, frames are blended through this off-screen
+   * window, kept while the frame size stays the same: GNUstep's
+   * -drawInRect:...hints: would make a new window for every frame. */
+  NSCachedImageRep *_blendCache;
+  NSInteger _blendGState;
+  /* The context that defined _blendGState: the cache window's.  The
+   * gstate is undefined through it, whatever context is current (none,
+   * in -dealloc).  GNUstep's backends keep gstates per context class,
+   * so it can be drawn from in any context of that class: the view's
+   * window has its own context of the same class. */
+  NSGraphicsContext *_blendContext;
 }
 
 @synthesize configuration         = _configuration;
@@ -202,11 +222,13 @@ static int GSWK_TraceEvents(void)
 
 - (void)dealloc
 {
+  [NSObject cancelPreviousPerformRequestsWithTarget:self];
   [[_configuration userContentController] _removeWebView:self];
   if (_backend != nil) {
     [_backend setHost:nil];
     [_backend shutdown];
   }
+  [self _dropBlendCache];
   [_backend release];
   [_configuration release];
   [_backForwardList release];
@@ -214,7 +236,7 @@ static int GSWK_TraceEvents(void)
   [_currentTitle release];
   [_customUserAgent release];
   [_currentNavigation release];
-  [_downloadResponse release];
+  [_downloadResponses release];
   if (_hasTrackingTag) {
     [self removeTrackingRect:_trackingTag];
     _hasTrackingTag = NO;
@@ -268,6 +290,7 @@ static int GSWK_TraceEvents(void)
   if (_drawsBackground == drawsBackground) return;
   _drawsBackground = drawsBackground;
   [_backend setDrawsBackground:drawsBackground];
+  if (drawsBackground) [self _dropBlendCache];
   [self setNeedsDisplay:YES];
 }
 
@@ -281,8 +304,17 @@ static int GSWK_TraceEvents(void)
   return YES;
 }
 
+/* The page has the keyboard focus while the view is first responder. */
 - (BOOL)becomeFirstResponder
 {
+  [_backend setFocused:YES];
+  return YES;
+}
+
+- (BOOL)resignFirstResponder
+{
+  [self _forgetTab];
+  [_backend setFocused:NO];
   return YES;
 }
 
@@ -405,13 +437,70 @@ static int GSWK_TraceEvents(void)
   }
   /* Without a background the frame has transparent pixels: blend them
    * over what the superview drew instead of copying them in.  -draw
-   * can't: it always copies. */
-  [rep drawInRect:dst
-         fromRect:NSZeroRect
-        operation:NSCompositeSourceOver
-         fraction:1.0
-   respectFlipped:YES
-            hints:nil];
+   * can't (it always copies), so copy the frame into a kept off-screen
+   * window and blend from there. */
+  NSGraphicsContext *ctx = [NSGraphicsContext currentContext];
+  if (_blendCache != nil
+      && (!NSEqualSizes([_blendCache size], bs)
+          || [ctx class] != [_blendContext class])) {
+    [self _dropBlendCache];
+  }
+  if (_blendCache == nil && [ctx supportsDrawGState]) {
+    NSCachedImageRep *cache =
+        [[NSCachedImageRep alloc] initWithSize:bs
+                                         depth:[[NSScreen mainScreen] depth]
+                                      separate:YES
+                                         alpha:YES];
+    /* A gstate can be drawn from only in a context of the class that
+     * defined it.  If the view is drawing elsewhere (printing, say),
+     * blend the slow way. */
+    if ([[[cache window] graphicsContext] class] == [ctx class]) {
+      _blendCache = cache;
+      [[[_blendCache window] contentView] lockFocus];
+      _blendContext = [GSCurrentContext() retain];
+      _blendGState = [_blendContext GSDefineGState];   /* 0: failed */
+      [[[_blendCache window] contentView] unlockFocus];
+      if (_blendGState == 0) [self _dropBlendCache];
+    } else {
+      [cache release];
+    }
+  }
+  if (_blendCache == nil) {
+    [rep drawInRect:dst
+           fromRect:NSZeroRect
+          operation:NSCompositeSourceOver
+           fraction:1.0
+     respectFlipped:YES
+              hints:nil];
+    return;
+  }
+  [[[_blendCache window] contentView] lockFocus];
+  [rep draw];   /* copies every pixel, alpha included */
+  [[[_blendCache window] contentView] unlockFocus];
+
+  /* The cache is not flipped and we are: put its top row at y = 0. */
+  [ctx saveGraphicsState];
+  NSAffineTransform *flip = [NSAffineTransform transform];
+  [flip translateXBy:0.0 yBy:bs.height];
+  [flip scaleXBy:1.0 yBy:-1.0];
+  [flip concat];
+  [ctx GSdraw:_blendGState
+      toPoint:NSZeroPoint
+     fromRect:NSMakeRect(0.0, 0.0, bs.width, bs.height)
+    operation:NSCompositeSourceOver
+     fraction:1.0];
+  [ctx restoreGraphicsState];
+}
+
+- (void)_dropBlendCache
+{
+  if (_blendCache == nil) return;
+  if (_blendContext != nil && _blendGState != 0) {
+    [_blendContext GSUndefineGState:_blendGState];
+  }
+  _blendGState = 0;
+  DESTROY(_blendContext);
+  DESTROY(_blendCache);
 }
 
 
@@ -720,6 +809,7 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
     case NSDeleteCharacter:       /* 0x7f, Apple's "delete" key */
     case 0x08:                    return GS_WKKEY_BackSpace;
     case 0x09:                    return GS_WKKEY_Tab;
+    case NSBackTabCharacter:      return GS_WKKEY_Tab;   /* Shift-Tab; the event has Shift set */
     case 0x0d:
     case 0x03:                    return GS_WKKEY_Return;
     case 0x1b:                    return GS_WKKEY_Escape;
@@ -791,7 +881,67 @@ static uint32_t GSWK_KeysymFromEvent(NSEvent *event)
                        pressed:YES
                      modifiers:GSWK_ModsFromEvent(event)
                      timestamp:GSWK_TimestampFromEvent(event)];
+    if (keysym == GS_WKKEY_Tab
+        && !(mods & (NSEventModifierFlagControl | NSEventModifierFlagOption
+                     | NSEventModifierFlagCommand))) {
+      [self _leavePageIfTabbedOut:(mods & NSEventModifierFlagShift) != 0];
+    }
   }
+}
+
+/* After Tab (or Shift-Tab) goes past the page's last (or first) focusable
+ * element, the page gives up its focus, and the key view loop goes on.
+ * WPE doesn't report that, so ask the page.  The question can overtake
+ * the key, which waits for WebKit to finish with earlier ones: ask a few
+ * times, for a third of a second. */
+- (void)_leavePageIfTabbedOut:(BOOL)backwards
+{
+  [self _forgetTab];
+  _tabBackwards = backwards;
+  _tabChecks = 5;
+  [self _checkTabbedOutSoon];
+}
+
+/* Stops checking after the last Tab, and ignores any answer to come. */
+- (void)_forgetTab
+{
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(_checkTabbedOut:)
+                                             object:nil];
+  _tabOperation++;
+  _tabChecks = 0;
+}
+
+- (void)_checkTabbedOutSoon
+{
+  [self performSelector:@selector(_checkTabbedOut:) withObject:nil afterDelay:0.06];
+}
+
+- (void)_checkTabbedOut:(id)unused
+{
+  (void)unused;
+  if (_tabChecks <= 0 || [[self window] firstResponder] != self) return;
+  _tabChecks--;
+  NSUInteger operation = _tabOperation;
+  BOOL backwards = _tabBackwards;
+  [self evaluateJavaScript:@"String(document.hasFocus())"
+         completionHandler:^(id result, NSError *error) {
+    if (operation != _tabOperation) return;
+    if (error != nil || [[self window] firstResponder] != self) return;
+    if (![result isEqual:@"false"]) {
+      [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                               selector:@selector(_checkTabbedOut:)
+                                                 object:nil];
+      [self _checkTabbedOutSoon];
+      return;
+    }
+    [self _forgetTab];
+    if (backwards) {
+      [[self window] selectKeyViewPrecedingView:self];
+    } else {
+      [[self window] selectKeyViewFollowingView:self];
+    }
+  }];
 }
 
 /* NSTextInputClient: an input method's composition (marked text)
@@ -1165,6 +1315,9 @@ static NSString *GSWK_PlainString(id string)
 
 - (void)stopLoading
 {
+  /* Responses already answered Download are kept: WebKit still starts
+   * their downloads after a stop, and each must reach its response's
+   * didBecomeDownload.  The next navigation drops any left over. */
   [_backend stopLoading];
 }
 
@@ -1356,6 +1509,15 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
      configuration:(WKFindConfiguration *)configuration
  completionHandler:(void (^)(WKFindResult *))completionHandler
 {
+  [self findString:string
+ withConfiguration:configuration
+ completionHandler:completionHandler];
+}
+
+- (void)findString:(NSString *)string
+ withConfiguration:(WKFindConfiguration *)configuration
+ completionHandler:(void (^)(WKFindResult *))completionHandler
+{
   BOOL backwards     = [configuration backwards];
   BOOL caseSensitive = [configuration caseSensitive];
   BOOL wraps         = (configuration != nil) ? [configuration wraps] : YES;
@@ -1474,9 +1636,12 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
       decidePolicyForNavigationResponse:nr
                         decisionHandler:^(WKNavigationResponsePolicy policy) {
     if (policy == WKNavigationResponsePolicyDownload) {
-      /* The next download to start is this response's. */
-      [_downloadResponse release];
-      _downloadResponse = [nr retain];
+      /* WebKit reports this response's download later, sometimes after
+       * the load has failed: keep the response until then. */
+      if (_downloadResponses == nil) {
+        _downloadResponses = [[NSMutableArray alloc] init];
+      }
+      [_downloadResponses addObject:nr];
     }
     decide(policy);
   }];
@@ -1485,8 +1650,20 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
 - (void)backend:(GSWebKitBackend *)backend didStartDownload:(WKDownload *)download
 {
   (void)backend;
-  WKNavigationResponse *response = [_downloadResponse autorelease];
-  _downloadResponse = nil;
+  /* The oldest waiting response for this URL is this download's.  A
+   * download that matches none (a link's download attribute, or
+   * -startDownloadUsingRequest:) came from an action. */
+  NSString *downloadURL = [[[download originalRequest] URL] absoluteString];
+  WKNavigationResponse *response = nil;
+  NSUInteger i, n = [_downloadResponses count];
+  for (i = 0; i < n; i++) {
+    WKNavigationResponse *r = [_downloadResponses objectAtIndex:i];
+    if ([[[[r response] URL] absoluteString] isEqualToString:downloadURL]) {
+      response = [[r retain] autorelease];
+      [_downloadResponses removeObjectAtIndex:i];
+      break;
+    }
+  }
   if (response != nil) {
     if ([_navigationDelegate respondsToSelector:
             @selector(webView:navigationResponse:didBecomeDownload:)]) {
@@ -1513,13 +1690,23 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
 - (NSURL *)_runSavePanelForFilename:(NSString *)name
 {
   NSSavePanel *panel = [NSSavePanel savePanel];
-  [panel setNameFieldStringValue:name ?: @"download"];
-  return ([panel runModal] == NSOKButton) ? [panel URL] : nil;
+  /* The server suggests the name: use no directories from it. */
+  name = [name lastPathComponent];
+  if ([name length] == 0 || [name isEqualToString:@"/"]
+      || [name isEqualToString:@"."] || [name isEqualToString:@".."]) {
+    name = @"download";
+  }
+  /* Not -runModal: in GNUstep it clears the name field. */
+  return ([panel runModalForDirectory:[panel directory] file:name] == NSOKButton)
+      ? [panel URL] : nil;
 }
 
 - (void)backendDidStartProvisionalNavigation:(GSWebKitBackend *)backend
 {
   (void)backend;
+  /* A response from an earlier navigation that never became a download
+   * won't: don't let a later download of its URL claim it. */
+  [_downloadResponses removeAllObjects];
   if ([_navigationDelegate respondsToSelector:
           @selector(webView:didStartProvisionalNavigation:)]) {
     [_navigationDelegate webView:self

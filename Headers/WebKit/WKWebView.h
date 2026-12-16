@@ -95,8 +95,15 @@ NS_ASSUME_NONNULL_BEGIN
 /* Find in page ------------------------------------------------------ */
 
 - (void)findString:(NSString *)string
-     configuration:(nullable WKFindConfiguration *)configuration
+ withConfiguration:(nullable WKFindConfiguration *)configuration
  completionHandler:(void (^ _Nullable)(WKFindResult *result))completionHandler;
+
+/* This framework's earlier name for the method above (Apple's name has
+ * "with"); it forwards there. */
+- (void)findString:(NSString *)string
+     configuration:(nullable WKFindConfiguration *)configuration
+ completionHandler:(void (^ _Nullable)(WKFindResult *result))completionHandler
+    __attribute__((deprecated("use findString:withConfiguration:completionHandler:")));
 
 /* Snapshot + PDF + Print -------------------------------------------- */
 

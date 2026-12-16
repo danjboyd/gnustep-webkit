@@ -59,6 +59,7 @@
 /* Test-only entry points exposed via WKDEMO_TEST_MODE commands. */
 - (void)_testCookieRoundTripTo:(NSString *)key value:(NSString *)value
                        domain:(NSString *)domain;
+- (void)_readStdin;
 - (void)_testReadCookies:(void (^)(NSString *result))block;
 - (void)_testSnapshotInto:(void (^)(NSString *result))block;
 
@@ -68,6 +69,10 @@
  * registration round-trip working.  Responds to myapp://* with a
  * canned HTML page that includes the URL it was loaded from. */
 @interface _WKDAppSchemeHandler : NSObject <WKURLSchemeHandler>
+{
+@public
+  int viewNumber;   /* NEW_VIEW's count; 0 for the first view */
+}
 @end
 
 #endif

@@ -19,6 +19,7 @@ WebKit_HEADER_FILES = \
 	WebKit.h \
 	WKFoundation.h \
 	WKError.h \
+	WebKitErrors.h \
 	WKBackForwardList.h \
 	WKBackForwardListItem.h \
 	WKContentWorld.h \

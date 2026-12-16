@@ -10,16 +10,17 @@
 @implementation _WKDAppSchemeHandler
 - (void)webView:(WKWebView *)webView startURLSchemeTask:(id <WKURLSchemeTask>)task
 {
-  (void)webView;
   NSString *uri = [[[task request] URL] absoluteString];
   NSString *body = [NSString stringWithFormat:
       @"<!doctype html><html><body style='font-family:sans-serif'>"
+      @"<p hidden id=view>%d %@</p>"
       @"<h1>Custom scheme handler</h1>"
       @"<p>WebKit asked the host for this URL:</p>"
       @"<pre style='background:#eef;padding:8px'>%@</pre>"
       @"<p>The framework's <code>WKURLSchemeHandler</code> implementation "
       @"is what produced this page.</p>"
-      @"</body></html>", uri];
+      @"</body></html>",
+      viewNumber, [webView isKindOfClass:[WKWebView class]] ? @"view" : @"none", uri];
   NSData *data = [body dataUsingEncoding:NSUTF8StringEncoding];
   NSURLResponse *resp = [[[NSURLResponse alloc]
       initWithURL:[[task request] URL]
@@ -36,6 +37,9 @@
 }
 @end
 
+
+/* Test mode: the content rule list compiled from WKDEMO_RULES. */
+static WKContentRuleList *gTestRules = nil;
 
 @implementation WKDBrowserWindowController
 
@@ -80,6 +84,17 @@
    *   KEYCHARS <text>            -> one key event with several characters
    *   DOWNLOAD_PROGRESS, DOWNLOAD_CANCEL
    *                              -> the latest download (WKDEMO_DOWNLOAD_*)
+   *   PANEL                      -> "WKDEMO_PANEL: <name> ok=<OK enabled>",
+   *                                 or "none" with no save panel up
+   *   PANEL_OK <directory>, PANEL_CANCEL
+   *   HTML <html>                -> loadHTMLString: at about:blank
+   *   RULES_CLEAR                -> remove WKDEMO_RULES' content rule list
+   *   NEW_VIEW                   -> replace the web view, as Mail does for each
+   *                                 message, with the same rule list and a
+   *                                 myapp: handler of its own, numbered
+   *   FOCUS_PAGE                 -> make the web view first responder
+   *   RESPONDER                  -> "WKDEMO_RESPONDER: page|before|after|other"
+   *                                 (its neighbours in the key view loop)
    *   CLOSE                      -> close the window (the last one quits)
    *   QUIT
    */
@@ -91,7 +106,7 @@
            selector:@selector(_stdinDataAvailable:)
                name:NSFileHandleReadCompletionNotification
              object:_stdinHandle];
-    [_stdinHandle readInBackgroundAndNotify];
+    [self _readStdin];
     fprintf(stderr, "WKDEMO_READY\n");
     fflush(stderr);
   }
@@ -119,7 +134,14 @@
     if ([cmd length] == 0) continue;
     [self _handleTestCommand:cmd];
   }
-  [_stdinHandle readInBackgroundAndNotify];
+  [self _readStdin];
+}
+
+/* Commands are read while a panel is up, too. */
+- (void)_readStdin
+{
+  [_stdinHandle readInBackgroundAndNotifyForModes:
+      [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode, nil]];
 }
 
 - (void)_handleTestCommand:(NSString *)cmd
@@ -159,6 +181,14 @@
             [t UTF8String],
             (int)[_webView isLoading]);
     fflush(stderr);
+  } else if ([cmd isEqualToString:@"STOP"]) {
+    [_webView stopLoading];
+    fprintf(stderr, "WKDEMO_ACK: STOP\n");
+    fflush(stderr);
+  } else if ([cmd hasPrefix:@"BACKGROUND "]) {
+    BOOL on = ![[cmd substringFromIndex:11] isEqualToString:@"off"];
+    [_webView setValue:[NSNumber numberWithBool:on] forKey:@"drawsBackground"];
+    fprintf(stderr, "WKDEMO_ACK: BACKGROUND %s\n", on ? "on" : "off");
   } else if ([cmd hasPrefix:@"RESIZE "]) {
     int w = 0, h = 0;
     sscanf([[cmd substringFromIndex:7] UTF8String], "%d %d", &w, &h);
@@ -229,7 +259,7 @@
     [cfg setCaseSensitive:[flags rangeOfString:@"c"].location != NSNotFound];
     [cfg setWraps:[flags rangeOfString:@"n"].location == NSNotFound];
     [_webView findString:text
-           configuration:cfg
+       withConfiguration:cfg
        completionHandler:^(WKFindResult *r) {
       fprintf(stderr, "WKDEMO_FIND_RESULT: found=%d\n", [r matchFound] ? 1 : 0);
       fflush(stderr);
@@ -281,6 +311,70 @@
       fprintf(stderr, "WKDEMO_DOWNLOAD_CANCELLED\n");
       fflush(stderr);
     }];
+  } else if ([cmd hasPrefix:@"PANEL"]) {
+    NSSavePanel *panel = (NSSavePanel *)[NSApp modalWindow];
+    if (![panel isKindOfClass:[NSSavePanel class]]) {
+      fprintf(stderr, "WKDEMO_PANEL: none\n");
+    } else if ([cmd isEqualToString:@"PANEL_CANCEL"]) {
+      [panel cancel:nil];
+    } else if ([cmd hasPrefix:@"PANEL_OK "]) {
+      [panel setDirectory:[cmd substringFromIndex:9]];
+      [[panel defaultButtonCell] performClick:nil];
+    } else {
+      fprintf(stderr, "WKDEMO_PANEL: %s ok=%d\n", [[panel nameFieldStringValue] UTF8String],
+              [[panel defaultButtonCell] isEnabled] ? 1 : 0);
+    }
+    /* A modal loop notices it has been stopped at its next event, which
+     * a click would have been. */
+    [NSApp postEvent:[NSEvent otherEventWithType:NSApplicationDefined
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:0
+                                    windowNumber:[[self window] windowNumber]
+                                         context:nil
+                                         subtype:0
+                                           data1:0
+                                           data2:0]
+             atStart:NO];
+    fflush(stderr);
+  } else if ([cmd hasPrefix:@"HTML "]) {
+    [_webView loadHTMLString:[cmd substringFromIndex:5]
+                     baseURL:[NSURL URLWithString:@"about:blank"]];
+  } else if ([cmd isEqualToString:@"RULES_CLEAR"]) {
+    [[[_webView configuration] userContentController] removeContentRuleList:gTestRules];
+    fprintf(stderr, "WKDEMO_ACK: RULES_CLEAR\n");
+    fflush(stderr);
+  } else if ([cmd isEqualToString:@"NEW_VIEW"]) {
+    WKWebViewConfiguration *c = [[[WKWebViewConfiguration alloc] init] autorelease];
+    [c setWebsiteDataStore:[WKWebsiteDataStore nonPersistentDataStore]];
+    [[c defaultWebpagePreferences] setAllowsContentJavaScript:NO];
+    if (gTestRules != nil) [[c userContentController] addContentRuleList:gTestRules];
+    /* A handler of its own, which says which view it serves. */
+    static int views;
+    _WKDAppSchemeHandler *scheme = [[[_WKDAppSchemeHandler alloc] init] autorelease];
+    scheme->viewNumber = ++views;
+    [c setURLSchemeHandler:scheme forURLScheme:@"myapp"];
+    WKWebView *old = _webView;
+    _webView = [[WKWebView alloc] initWithFrame:[old frame] configuration:c];
+    [_webView setNavigationDelegate:(id <WKNavigationDelegate>)self];
+    [_webView setUIDelegate:(id <WKUIDelegate>)self];
+    [_webView setAutoresizingMask:[old autoresizingMask]];
+    [[old superview] replaceSubview:old with:_webView];
+    [old setNavigationDelegate:nil];
+    [old setUIDelegate:nil];
+    [old release];
+    fprintf(stderr, "WKDEMO_ACK: NEW_VIEW\n");
+    fflush(stderr);
+  } else if ([cmd isEqualToString:@"FOCUS_PAGE"]) {
+    [[self window] makeFirstResponder:_webView];
+  } else if ([cmd isEqualToString:@"RESPONDER"]) {
+    /* A field being edited has the window's field editor as responder. */
+    id r = [[self window] firstResponder];
+    if ([r isKindOfClass:[NSText class]] && [r isFieldEditor]) r = [r delegate];
+    fprintf(stderr, "WKDEMO_RESPONDER: %s\n",
+            r == _webView ? "page" : r == _evalButton ? "before"
+            : r == _statusField ? "after" : "other");
+    fflush(stderr);
   } else if ([cmd isEqualToString:@"CLOSE"]) {
     [[self window] performClose:nil];
   } else if ([cmd isEqualToString:@"QUIT"]) {
@@ -455,6 +549,34 @@
     [[config preferences] setJavaScriptEnabled:NO];
   }
 
+  /* WKDEMO_RULES=<json> compiles a content rule list, stored in
+   * $WKDEMO_RULES_DIR, and waits for it, so that the view starts with
+   * it, as Mail's reader does.  The reader's store is non-persistent
+   * too. */
+  if (getenv("WKDEMO_RULES") != NULL && getenv("WKDEMO_RULES_DIR") != NULL) {
+    __block BOOL done = NO;
+    WKUserContentController *rules = [config userContentController];
+    NSURL *dir = [NSURL fileURLWithPath:
+                     [NSString stringWithUTF8String:getenv("WKDEMO_RULES_DIR")]];
+    [config setWebsiteDataStore:[WKWebsiteDataStore nonPersistentDataStore]];
+    [[WKContentRuleListStore storeForURL:dir]
+        compileContentRuleListForIdentifier:@"demo"
+                     encodedContentRuleList:[NSString stringWithUTF8String:getenv("WKDEMO_RULES")]
+                          completionHandler:^(WKContentRuleList *list, NSError *error) {
+      gTestRules = [list retain];
+      if (list != nil) [rules addContentRuleList:list];
+      fprintf(stderr, "WKDEMO_RULES: %s\n",
+              list != nil ? "ok" : [[error localizedDescription] UTF8String]);
+      fflush(stderr);
+      done = YES;
+    }];
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
+    while (!done && [end timeIntervalSinceNow] > 0) {
+      [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                               beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+  }
+
   /* Wire a JS->host message bridge for demonstration purposes. */
   WKUserContentController *ucc = [config userContentController];
   [ucc addScriptMessageHandler:(id <WKScriptMessageHandler>)self name:@"demoBridge"];
@@ -600,7 +722,7 @@
   [cfg setBackwards:NO];
   [cfg setWraps:YES];
   [_webView findString:q
-         configuration:cfg
+     withConfiguration:cfg
      completionHandler:^(WKFindResult *r) {
     [_findStatus setStringValue:[r matchFound] ? @"Found" : @"Not found"];
   }];
@@ -615,7 +737,7 @@
   [cfg setBackwards:YES];
   [cfg setWraps:YES];
   [_webView findString:q
-         configuration:cfg
+     withConfiguration:cfg
      completionHandler:^(WKFindResult *r) {
     [_findStatus setStringValue:[r matchFound] ? @"Found" : @"Not found"];
   }];
@@ -832,22 +954,57 @@ static NSString *WKDHex(NSBitmapImageRep *rep, NSInteger x, NSInteger y)
   decisionHandler(WKNavigationActionPolicyAllow);
 }
 
-/* What WebKit can't show is downloaded. */
+/* What WebKit can't show is downloaded.  Test mode logs each response
+ * as WKDEMO_RESPONSE: main=<0|1> show=<0|1> <url>, cancels a myapp:
+ * response whose path is /cancel-response a moment later, and answers
+ * Download for a path ending /late.bin only after a second. */
 - (void)webView:(WKWebView *)webView
     decidePolicyForNavigationResponse:(WKNavigationResponse *)response
                       decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler
 {
   (void)webView;
-  decisionHandler([response canShowMIMEType] ? WKNavigationResponsePolicyAllow
-                                             : WKNavigationResponsePolicyDownload);
+  WKNavigationResponsePolicy policy = [response canShowMIMEType]
+      ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyDownload;
+  if (!_testMode) {
+    decisionHandler(policy);
+    return;
+  }
+  NSURL *u = [[response response] URL];
+  if ([[u path] hasSuffix:@"/late.bin"]) {
+    void (^late)(WKNavigationResponsePolicy) = [decisionHandler copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1000 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+      fprintf(stderr, "WKDEMO_RESPONSE_LATE: Download\n");
+      fflush(stderr);
+      late(WKNavigationResponsePolicyDownload);
+      [late release];
+    });
+    return;
+  }
+  fprintf(stderr, "WKDEMO_RESPONSE: main=%d show=%d %s\n",
+          [response isForMainFrame] ? 1 : 0, [response canShowMIMEType] ? 1 : 0,
+          [[u absoluteString] UTF8String] ?: "");
+  fflush(stderr);
+  if ([[u scheme] isEqualToString:@"myapp"]
+      && [[u path] isEqualToString:@"/cancel-response"]) {
+    void (^handler)(WKNavigationResponsePolicy) = [decisionHandler copy];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+      handler(WKNavigationResponsePolicyCancel);
+      [handler release];
+    });
+    return;
+  }
+  decisionHandler(policy);
 }
 
 /* With no delegate set, a download asks where to save.  Test mode saves
  * in $WKDEMO_DOWNLOAD_DIR instead and logs what happens: a moment later
- * for a name starting "later", and not at all for "refuse". */
+ * for a name starting "later", and not at all for "refuse".  With
+ * WKDEMO_SAVE_PANEL set, it asks like any other. */
 - (void)_startedDownload:(WKDownload *)download from:(const char *)source
 {
-  if (!_testMode) return;
+  if (!_testMode || getenv("WKDEMO_SAVE_PANEL") != NULL) return;
   [_download release];
   _download = [download retain];
   [download setDelegate:self];
@@ -965,6 +1122,11 @@ static NSString *WKDHex(NSBitmapImageRep *rep, NSInteger x, NSInteger y)
     didFailProvisionalNavigation:(WKNavigation *)navigation
                        withError:(NSError *)error
 {
+  if (_testMode) {
+    fprintf(stderr, "WKDEMO_FAIL: provisional %s %ld\n",
+            [[error domain] UTF8String] ?: "", (long)[error code]);
+    fflush(stderr);
+  }
   [self webView:webView didFailNavigation:navigation withError:error];
 }
 
