@@ -1315,7 +1315,9 @@ static NSString *GSWK_PlainString(id string)
 
 - (void)stopLoading
 {
-  [_downloadResponses removeAllObjects];
+  /* Responses already answered Download are kept: WebKit still starts
+   * their downloads after a stop, and each must reach its response's
+   * didBecomeDownload.  The next navigation drops any left over. */
   [_backend stopLoading];
 }
 

@@ -778,12 +778,19 @@ static void test_WKWebView_downloadResponseMatching(void)
   EXPECT([[dl->log lastObject] isEqualToString:@"action http://h/b.bin"],
          "a new navigation drops a response that never became a download");
 
-  /* ... and when loading is stopped. */
+  /* Stopping keeps it: WebKit still starts a download answered just
+   * before a stop, and it belongs to its response. */
   download_decide(v, @"http://h/c.bin");
   [v stopLoading];
   download_start(v, @"http://h/c.bin");
-  EXPECT([[dl->log lastObject] isEqualToString:@"action http://h/c.bin"],
-         "stopping drops a response that never became a download");
+  EXPECT([[dl->log lastObject] hasPrefix:@"response http://h/c.bin "],
+         "a download answered before a stop still reaches its response");
+  download_decide(v, @"http://h/c2.bin");
+  [v stopLoading];
+  [v backendDidStartProvisionalNavigation:nil];
+  download_start(v, @"http://h/c2.bin");
+  EXPECT([[dl->log lastObject] isEqualToString:@"action http://h/c2.bin"],
+         "after a stop, the next navigation still drops it");
 
   /* Another URL's download doesn't take a waiting response. */
   download_decide(v, @"http://h/d.bin");
