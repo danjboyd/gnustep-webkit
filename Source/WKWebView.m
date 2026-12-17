@@ -23,6 +23,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
 
 /* X11 keysym values for named keys.  Copied here rather than dragging
  * in <X11/keysymdef.h> as a hard build dependency. */
@@ -88,6 +89,18 @@ static int GSWK_TraceEvents(void)
 @implementation WKWebView (GSTextInputClient)
 @end
 
+
+/* Seconds that setting the system's clock doesn't change.  GNUstep's
+ * timers do go by that clock: when it is set back, every NSTimer in the
+ * app, the GLib pump's included, stops until it has caught up.  So the
+ * pump can't make up for a late -_answerSnapshots. */
+static NSTimeInterval
+GSWKNow(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec + t.tv_nsec / 1e9;
+}
 
 /* A snapshot waiting for the page to paint. */
 @interface _GSWKPendingSnapshot : NSObject
@@ -1543,7 +1556,7 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
   _GSWKPendingSnapshot *p = [[[_GSWKPendingSnapshot alloc] init] autorelease];
   p->configuration = [config copy];
   p->handler = [completionHandler copy];
-  p->asked = [NSDate timeIntervalSinceReferenceDate];
+  p->asked = GSWKNow();
   if (_pendingSnapshots == nil) _pendingSnapshots = [[NSMutableArray alloc] init];
   [_pendingSnapshots addObject:p];
   [self _updateActivity];
@@ -1568,7 +1581,7 @@ GSWKAllModes(void)
                                              object:nil];
   if ([_pendingSnapshots count] == 0) return;
   _GSWKPendingSnapshot *oldest = [_pendingSnapshots objectAtIndex:0];
-  NSTimeInterval delay = oldest->asked + 1.0 - [NSDate timeIntervalSinceReferenceDate];
+  NSTimeInterval delay = oldest->asked + 1.0 - GSWKNow();
   _GSWKPendingSnapshot *p;
   NSEnumerator *e = [_pendingSnapshots objectEnumerator];
   while ((p = [e nextObject]) != nil) {
@@ -1582,7 +1595,7 @@ GSWKAllModes(void)
 
 - (void)_startSettling
 {
-  _settleStart = [NSDate timeIntervalSinceReferenceDate];
+  _settleStart = GSWKNow();
   _firstPaint = _lastPaint = 0;
   _isSettling = YES;
 }
@@ -1602,7 +1615,7 @@ GSWKHasPainted(NSTimeInterval first, NSTimeInterval last, NSTimeInterval now)
 - (void)_settleIfPainted
 {
   if (!_isSettling && [_pendingSnapshots count] == 0) return;
-  NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+  NSTimeInterval now = GSWKNow();
   if (GSWKHasPainted(_firstPaint, _lastPaint, now) || now - _settleStart >= 1.0) {
     _isSettling = NO;
   }
@@ -1622,7 +1635,7 @@ GSWKHasPainted(NSTimeInterval first, NSTimeInterval last, NSTimeInterval now)
  * more, run the run loop until another is answered, or raise. */
 - (void)_answerSnapshots
 {
-  NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+  NSTimeInterval now = GSWKNow();
   _GSWKPendingSnapshot *p, *ready = nil;
   NSEnumerator *e = [_pendingSnapshots objectEnumerator];
   while (ready == nil && (p = [e nextObject]) != nil) {
@@ -1773,7 +1786,7 @@ GSWKHasPainted(NSTimeInterval first, NSTimeInterval last, NSTimeInterval now)
   (void)backend;
   [self setNeedsDisplay:YES];
   if (_isSettling || [_pendingSnapshots count] > 0) {
-    _lastPaint = [NSDate timeIntervalSinceReferenceDate];
+    _lastPaint = GSWKNow();
     if (_firstPaint == 0) _firstPaint = _lastPaint;
     _GSWKPendingSnapshot *p;
     NSEnumerator *e = [_pendingSnapshots objectEnumerator];
