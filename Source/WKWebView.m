@@ -114,6 +114,7 @@ static int GSWK_TraceEvents(void)
 - (void)_startSettling;
 - (void)_settleIfPainted;
 - (void)_scheduleSnapshots;
+- (BOOL)_isOnScreen;
 @end
 
 /* Every live view, not retained.  Main thread only. */
@@ -392,12 +393,16 @@ GSWKUpdateAllViewActivity(void)
  * and neither it nor a view above it is hidden: otherwise WebKit stops
  * painting and animating it, and document.hidden is true.  The focus
  * has no say in that. */
+- (BOOL)_isOnScreen
+{
+  return [[self window] isVisible] && ![self isHiddenOrHasHiddenAncestor];
+}
+
 - (void)_updateActivity
 {
   if (_backend == nil) return;
-  NSWindow *window = [self window];
-  BOOL inWindow = (window != nil);
-  BOOL visible = inWindow && [window isVisible] && ![self isHiddenOrHasHiddenAncestor];
+  BOOL inWindow = ([self window] != nil);
+  BOOL visible = [self _isOnScreen];
   /* A page that isn't on screen paints only while it counts as visible. */
   if ([_pendingSnapshots count] > 0) visible = inWindow = YES;
   if (visible && !(_activityKnown && _toldVisible)) [self _startSettling];
@@ -1528,7 +1533,7 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
 {
   if (completionHandler == nil) return;
   [self _updateActivity];
-  if (_toldVisible && !_isSettling) {
+  if (_toldVisible && !_isSettling && [self _isOnScreen]) {
     [self _snapshotLastFrame:config completionHandler:completionHandler];
     return;
   }
@@ -1552,7 +1557,7 @@ GSWKAllModes(void)
                                    NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode, nil];
 }
 
-/* Answers the pending snapshots as soon as one is ready, or the oldest
+/* Answers a pending snapshot as soon as one is ready, or the oldest
  * has waited 1 s.  That has its own timer (which retains the view), so
  * that snapshots are answered even while the pump can't run: when the
  * app waits for one in a delegate method the pump called. */
@@ -1596,13 +1601,10 @@ GSWKHasPainted(NSTimeInterval first, NSTimeInterval last, NSTimeInterval now)
 
 - (void)_settleIfPainted
 {
-  if (!_isSettling) return;
+  if (!_isSettling && [_pendingSnapshots count] == 0) return;
   NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-  if ([_pendingSnapshots count] == 0) {
-    if (GSWKHasPainted(_firstPaint, _lastPaint, now) || now - _settleStart >= 1.0) {
-      _isSettling = NO;
-    }
-    return;
+  if (GSWKHasPainted(_firstPaint, _lastPaint, now) || now - _settleStart >= 1.0) {
+    _isSettling = NO;
   }
   BOOL more = NO;
   _GSWKPendingSnapshot *p;
@@ -1616,25 +1618,22 @@ GSWKHasPainted(NSTimeInterval first, NSTimeInterval last, NSTimeInterval now)
   if (more) [self _scheduleSnapshots];
 }
 
+/* Answers one, and schedules the rest first: its handler may ask for
+ * more, run the run loop until another is answered, or raise. */
 - (void)_answerSnapshots
 {
   NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-  NSMutableArray *done = [NSMutableArray array];
-  _GSWKPendingSnapshot *p;
+  _GSWKPendingSnapshot *p, *ready = nil;
   NSEnumerator *e = [_pendingSnapshots objectEnumerator];
-  while ((p = [e nextObject]) != nil) {
-    if (p->painted || now - p->asked >= 1.0) [done addObject:p];
+  while (ready == nil && (p = [e nextObject]) != nil) {
+    if (p->painted || now - p->asked >= 1.0) ready = [[p retain] autorelease];
   }
-  /* All this before the handlers, which may ask for more snapshots, or
-   * run the run loop. */
-  [_pendingSnapshots removeObjectsInArray:done];
-  if ([_pendingSnapshots count] == 0) _isSettling = NO;
+  if (ready != nil) [_pendingSnapshots removeObjectIdenticalTo:ready];
   [self _scheduleSnapshots];
+  if (ready == nil) return;   /* the timer was early */
+  if ([_pendingSnapshots count] == 0) _isSettling = NO;
   [self _updateActivity];
-  e = [done objectEnumerator];
-  while ((p = [e nextObject]) != nil) {
-    [self _snapshotLastFrame:p->configuration completionHandler:p->handler];
-  }
+  [self _snapshotLastFrame:ready->configuration completionHandler:ready->handler];
 }
 
 - (void)_snapshotLastFrame:(WKSnapshotConfiguration *)config
@@ -1773,7 +1772,7 @@ GSWKHasPainted(NSTimeInterval first, NSTimeInterval last, NSTimeInterval now)
 {
   (void)backend;
   [self setNeedsDisplay:YES];
-  if (_isSettling) {
+  if (_isSettling || [_pendingSnapshots count] > 0) {
     _lastPaint = [NSDate timeIntervalSinceReferenceDate];
     if (_firstPaint == 0) _firstPaint = _lastPaint;
     _GSWKPendingSnapshot *p;
