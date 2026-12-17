@@ -247,6 +247,17 @@ static WKContentRuleList *gTestRules = nil;
       fprintf(stderr, "WKDEMO_SNAPSHOT_RESULT: %s\n", [out UTF8String]);
       fflush(stderr);
     }];
+  } else if ([cmd hasPrefix:@"VISIBILITY "]) {
+    /* VISIBILITY hide|unhide (a view above the web view) |
+     * orderout|orderin (the window). */
+    NSString *what = [cmd substringFromIndex:11];
+    NSView *above = [_webView superview];
+    if ([what isEqualToString:@"hide"]) [above setHidden:YES];
+    else if ([what isEqualToString:@"unhide"]) [above setHidden:NO];
+    else if ([what isEqualToString:@"orderout"]) [[self window] orderOut:nil];
+    else if ([what isEqualToString:@"orderin"]) [[self window] orderFront:nil];
+    fprintf(stderr, "WKDEMO_ACK: VISIBILITY %s\n", [what UTF8String]);
+    fflush(stderr);
   } else if ([cmd hasPrefix:@"FIND "]) {
     /* FIND <flags> <text>: flags is "-" or any of b (backwards),
      * c (case-sensitive), n (no wrap).  Logs whether it matched. */

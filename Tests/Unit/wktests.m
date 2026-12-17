@@ -12,6 +12,7 @@
 #import <WebKit/WebKit.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <objc/runtime.h>
 
 @interface WKWebsiteDataStore (_Test)
 + (unsigned)_wpeDataTypesFromSet:(NSSet<NSString *> *)dataTypes;
@@ -1212,6 +1213,91 @@ static void test_WKWebView_tabLateAnswers(void)
   }
 }
 
+/* Records what the page would be told about its view. */
+@interface _TestActivityBackend : NSObject
+{
+@public
+  NSMutableArray *told;
+}
+@end
+@implementation _TestActivityBackend
+- (void)setVisible:(BOOL)v inWindow:(BOOL)w focused:(BOOL)f
+{
+  [told addObject:[NSString stringWithFormat:@"%@%@%@",
+                   v ? @"v" : @"-", w ? @"w" : @"-", f ? @"f" : @"-"]];
+}
+@end
+
+@interface _TestActivityWindow : NSObject
+{
+@public
+  BOOL visible;
+}
+@end
+@implementation _TestActivityWindow
+- (BOOL)isVisible { return visible; }
+@end
+
+@interface WKWebView (_TestActivity)
+- (void)_updateActivity;
+@end
+
+@interface _TestActivityView : WKWebView
+{
+@public
+  _TestActivityWindow *testWindow;
+  BOOL hiddenAncestor;
+}
+@end
+@implementation _TestActivityView
+- (NSWindow *)window { return (NSWindow *)testWindow; }
+- (BOOL)isHiddenOrHasHiddenAncestor { return hiddenAncestor; }
+@end
+
+static void test_WKWebView_activity(void)
+{
+  fprintf(stderr, "[test_WKWebView_activity]\n");
+  _TestActivityView *v = [_TestActivityView alloc];   /* deliberately leaked: never initialised */
+  _TestActivityBackend *b = [_TestActivityBackend new];
+  b->told = [NSMutableArray new];
+  object_setIvar(v, class_getInstanceVariable([WKWebView class], "_backend"), b);
+  _TestActivityWindow *w = [_TestActivityWindow new];
+#define TOLD(n, what, why) \
+    EXPECT([b->told count] == (n) && [[b->told lastObject] isEqual:(what)], why)
+
+  [v _updateActivity];
+  TOLD(1, @"---", "a new view says it is off screen and not focused");
+  [v _updateActivity];
+  TOLD(1, @"---", "and says it once");
+  [v becomeFirstResponder];
+  TOLD(2, @"--f", "focus doesn't make a windowless view visible");
+  [v resignFirstResponder];
+  TOLD(3, @"---", "nor does losing it");
+  v->testWindow = w;
+  [v _updateActivity];
+  TOLD(4, @"-w-", "in a window that isn't on screen");
+  [v becomeFirstResponder];
+  TOLD(5, @"-wf", "focus doesn't make it visible there either");
+  w->visible = YES;
+  [v _updateActivity];
+  TOLD(6, @"vwf", "the window comes on screen: visible, still focused");
+  v->hiddenAncestor = YES;
+  [v _updateActivity];
+  TOLD(7, @"-wf", "a hidden ancestor hides it; its focus is reported as it is");
+  [v resignFirstResponder];
+  TOLD(8, @"-w-", "losing the focus doesn't make a hidden view visible");
+  v->hiddenAncestor = NO;
+  [v _updateActivity];
+  TOLD(9, @"vw-", "shown again, unfocused");
+  v->testWindow = nil;
+  [v _updateActivity];
+  TOLD(10, @"---", "taken out of the window");
+  v->testWindow = w;
+  [v _updateActivity];
+  TOLD(11, @"vw-", "and put back");
+#undef TOLD
+}
+
 int main(int argc, const char *argv[])
 {
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -1262,6 +1348,7 @@ int main(int argc, const char *argv[])
   test_WKWebView_navigationPolicy();
   test_WKWebView_textInputClient();
   test_WKWebView_tabLateAnswers();
+  test_WKWebView_activity();
   test_WKContentRuleListStore();
   test_WKWebpagePreferences();
   test_WKDownload();

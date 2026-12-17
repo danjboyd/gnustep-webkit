@@ -226,8 +226,13 @@ typedef NS_ENUM(NSInteger, GSWebKitPointerEventType) {
             deltaY:(double)dy
                 modifiers:(uint32_t)modifiers
                 timestamp:(uint32_t)timestamp;
-/* Whether the page has the keyboard focus. */
-- (void)setFocused:(BOOL)focused;
+/* What the page is told about its view.  Always all three together, so
+ * that a change of one can't overwrite another: visible (on screen: the
+ * page paints and document.hidden is false), in a window, and holding
+ * the keyboard focus. */
+- (void)setVisible:(BOOL)visible
+          inWindow:(BOOL)inWindow
+           focused:(BOOL)focused;
 
 - (void)dispatchKeyCode:(uint32_t)keysym
               pressed:(BOOL)pressed

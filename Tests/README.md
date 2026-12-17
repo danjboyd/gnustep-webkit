@@ -67,6 +67,7 @@ What each tests:
 | `promise_resolution` | A resolved Promise's `then` callback runs (proves the GLib pump is driving the JS event loop) |
 | `dom_storage` | `sessionStorage` either resolves or throws cleanly on a data: URL |
 | `cookie_roundtrip` | `WKHTTPCookieStore` `setCookie:` + `getAllCookies:` returns the cookie we set |
+| `visibility` | with a view above hidden, or the window ordered out, the page is `hidden` and stops animating, a snapshot still shows it as it is now, and both undo cleanly |
 | `snapshot` | `takeSnapshotWithConfiguration:` returns an `NSImage` with a positive size |
 
 ### Adding a new integration test

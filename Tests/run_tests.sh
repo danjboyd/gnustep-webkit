@@ -698,6 +698,35 @@ test_snapshot_config() {
 }
 
 # =====================================================================
+test_visibility() {
+  echo "[test_visibility]"
+  setup_demo visibility || return
+  local P=$(encode "<!doctype html><body style='margin:0;background:#ff0000'><script>window.log=[];document.addEventListener('visibilitychange',()=>log.push(document.visibilityState));window.n=0;(function f(){n++;requestAnimationFrame(f)})()</script></body>")
+  send_cmd "GOTO data:text/html,$P"
+  wait_for "WKDEMO_LOADED: data:" 10 || { echo "  page never loaded"; teardown_demo; FAIL=$((FAIL+1)); return; }
+  sleep 1
+  assert_eq "on screen: visible" "$(eval_js 'document.visibilityState')" "string visible"
+  local how a b
+  for how in "hide unhide" "orderout orderin"; do
+    set -- $how
+    send_cmd "VISIBILITY $1"; sleep 0.7
+    assert_eq "$1: hidden" "$(eval_js 'document.visibilityState')" "string hidden"
+    a=$(eval_js 'n'); sleep 0.5; b=$(eval_js 'n'); a=${a#number }; b=${b#number }
+    assert_eq "$1: animation stops" "$((b-a))" 0
+    eval_js "document.body.style.background='#0000ff';1" >/dev/null
+    assert_match "$1: a snapshot shows the page as it is now" "$(snapshot_cmd)" 'c=0000ff'
+    sleep 0.3
+    assert_eq "$1: hidden again after the snapshot" "$(eval_js 'document.visibilityState')" "string hidden"
+    eval_js "document.body.style.background='#ff0000';1" >/dev/null
+    send_cmd "VISIBILITY $2"; sleep 0.7
+    assert_eq "$2: visible" "$(eval_js 'document.visibilityState')" "string visible"
+    a=$(eval_js 'n'); sleep 0.5; b=$(eval_js 'n'); a=${a#number }; b=${b#number }
+    assert_match "$2: animation runs" "$((b-a))" '^[1-9][0-9]'
+  done
+  teardown_demo
+}
+
+# =====================================================================
 test_permissions_denied() {
   echo "[test_permissions_denied]"
   # A page (a secure context, file:) asks for camera and microphone,
@@ -1813,7 +1842,7 @@ test_draw_windows() {
 
 TESTS="${1:-load drag_select resize_repaint paste \
               navigation_lifecycle js_exception zoom_roundtrip \
-              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config permissions_denied input_method downloads views_released tab_leaves_page keyboard_reading accessibility_tree content_blocking save_panel \
+              custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config visibility permissions_denied input_method downloads views_released tab_leaves_page keyboard_reading accessibility_tree content_blocking save_panel \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \
               load_failure load_failure_url scroll_wheel visited_link_history user_agent \
