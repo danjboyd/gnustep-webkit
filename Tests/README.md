@@ -52,6 +52,13 @@ started), 3 timeout, 130 interrupted.  `run_tests.sh` on its own refuses
 with exit 2.  `--self-test` adds two fixtures (`selftest_fail`,
 `selftest_hang`) for checking the runner itself.
 
+What a run leaves behind: normally nothing.  The private /tmp goes with the
+namespace, and the logs in it, so `WKDEMO_KEEP_LOGS` has no effect here:
+redirect the runner's output to keep a record.  The disposable home is a folder
+`wktest-isolated.XXXXXX` in `$TMPDIR` (or /tmp), removed at the end.  Only if
+the runner itself is killed with SIGKILL does that folder stay; every process
+is gone by then, and you can delete it.
+
 End-to-end tests that boot an Xvfb, start `gpbs`, launch a fresh
 `WebKitDemo.app`, drive it through a stdin command channel
 (`GOTO` / `EVAL` / `RESIZE` / `COOKIE_SET` / `COOKIE_LIST` /
@@ -60,10 +67,9 @@ End-to-end tests that boot an Xvfb, start `gpbs`, launch a fresh
 JavaScript evaluation of expected DOM / window state).
 
 ```sh
-./Tests/run_tests.sh                # all tests
-./Tests/run_tests.sh paste          # one test by name
-WKDEMO_KEEP_LOGS=1 ./Tests/run_tests.sh paste     # keep /tmp/wkdemo-tests.XXX/
-WKDEMO_TRACE_EVENTS=1 ./Tests/run_tests.sh drag_select  # per-event logging
+Tests/run_isolated.sh                # all tests
+Tests/run_isolated.sh paste          # one test by name
+WKDEMO_TRACE_EVENTS=1 Tests/run_isolated.sh drag_select  # per-event logging
 ```
 
 Current count: **43 assertions across 22 test functions.**
