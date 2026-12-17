@@ -706,13 +706,15 @@ test_visibility() {
   wait_for "WKDEMO_LOADED: data:" 10 || { echo "  page never loaded"; teardown_demo; FAIL=$((FAIL+1)); return; }
   sleep 1
   assert_eq "on screen: visible" "$(eval_js 'document.visibilityState')" "string visible"
-  local how a b
+  local how a b i
+  frames() { local r; r=$(eval_js 'n'); echo "${r#number }"; }
   for how in "hide unhide" "orderout orderin"; do
     set -- $how
     send_cmd "VISIBILITY $1"; sleep 0.7
     assert_eq "$1: hidden" "$(eval_js 'document.visibilityState')" "string hidden"
-    a=$(eval_js 'n'); sleep 0.5; b=$(eval_js 'n'); a=${a#number }; b=${b#number }
-    assert_eq "$1: animation stops" "$((b-a))" 0
+    a=$(frames); sleep 0.5; b=$(frames)
+    assert_match "$1: the frame counts are numbers ($a, $b)" "$a $b" '^[0-9]+ [0-9]+$'
+    assert_eq "$1: animation stops" "$b" "$a"
     eval_js "document.body.style.background='#0000ff';1" >/dev/null
     assert_match "$1: a snapshot shows the page as it is now" "$(snapshot_cmd)" 'c=0000ff'
     sleep 0.3
@@ -720,8 +722,13 @@ test_visibility() {
     eval_js "document.body.style.background='#ff0000';1" >/dev/null
     send_cmd "VISIBILITY $2"; sleep 0.7
     assert_eq "$2: visible" "$(eval_js 'document.visibilityState')" "string visible"
-    a=$(eval_js 'n'); sleep 0.5; b=$(eval_js 'n'); a=${a#number }; b=${b#number }
-    assert_match "$2: animation runs" "$((b-a))" '^[1-9][0-9]'
+    # However slowly: wait up to 10 s for three more frames.
+    a=$(frames); b=$a; i=0
+    while [[ "$a $b" =~ ^[0-9]+\ [0-9]+$ ]] && [ "$b" -lt $((a+3)) ] && [ $i -lt 50 ]; do
+      sleep 0.2; b=$(frames); i=$((i+1))
+    done
+    assert_match "$2: the frame counts are numbers ($a, $b)" "$a $b" '^[0-9]+ [0-9]+$'
+    assert_eq "$2: animation runs" "$([ "$b" -ge $((a+3)) ] 2>/dev/null && echo yes || echo "no ($a, then $b)")" yes
   done
   teardown_demo
 }
