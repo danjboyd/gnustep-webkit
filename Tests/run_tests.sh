@@ -1886,7 +1886,13 @@ TESTS="${1:-load drag_select resize_repaint paste \
 start_xvfb
 
 for t in $TESTS; do
+  CHECKED=$((PASS+FAIL))
   test_$t
+  # Otherwise a demo that can't start would pass every test.
+  if [ $((PASS+FAIL)) -eq $CHECKED ]; then
+    echo "  FAIL: test_$t checked nothing"
+    FAIL=$((FAIL+1))
+  fi
 done
 
 echo
