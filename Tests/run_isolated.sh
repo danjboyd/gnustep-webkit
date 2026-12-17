@@ -61,7 +61,11 @@ if [ "${INNER:-0}" != 1 ]; then
   CHILD=$!
   trap 'kill -9 $CHILD 2>/dev/null; wait $CHILD 2>/dev/null; rm -rf "$WORK"; echo "==== interrupted ===="; exit 130' INT TERM
   wait $CHILD; RC=$?
+  STARTED=; [ -e "$WORK/home/.started" ] && STARTED=1
   rm -rf "$WORK"
+  # unshare itself fails with 1 (a container whose /proc has masked paths
+  # won't let it mount a new one): that isn't a test failure.
+  case $RC in 0|137) ;; *) [ -n "$STARTED" ] || refuse "the namespace could not be set up (exit $RC)";; esac
   [ $RC = 137 ] && { echo "==== timed out after ${TIMEOUT}s ===="; exit 3; }
   exit $RC
 fi
@@ -117,4 +121,5 @@ BUSCONF
   ENVV+=(DBUS_SESSION_BUS_ADDRESS="unix:path=$RUN/bus")
 fi
 echo "# isolated: PID namespace, GNUstep home $GSHOME (disposable), private /tmp, bus $BUS${WPE_ROOT:+, WPE root $WPE_ROOT}"
+: > "$GSHOME/.started"   # from here on, the exit status is run_tests.sh's
 "${ENVV[@]}" bash "$SCRIPT_DIR/run_tests.sh" ${TESTS:+"${TESTS# }"}
