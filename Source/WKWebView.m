@@ -95,6 +95,9 @@ static int GSWK_TraceEvents(void)
 @public
   WKSnapshotConfiguration *configuration;
   void (^handler)(NSImage *, NSError *);
+  NSTimeInterval asked;
+  NSTimeInterval firstPaint;   /* since then; 0: none */
+  BOOL painted;                /* long enough ago: see -_settleIfPainted */
 }
 @end
 @implementation _GSWKPendingSnapshot
@@ -110,7 +113,7 @@ static int GSWK_TraceEvents(void)
 - (void)_updateActivity;
 - (void)_startSettling;
 - (void)_settleIfPainted;
-- (void)_endSettlingAfter:(NSTimeInterval)delay;
+- (void)_scheduleSnapshots;
 @end
 
 /* Every live view, not retained.  Main thread only. */
@@ -1535,14 +1538,11 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
   _GSWKPendingSnapshot *p = [[[_GSWKPendingSnapshot alloc] init] autorelease];
   p->configuration = [config copy];
   p->handler = [completionHandler copy];
+  p->asked = [NSDate timeIntervalSinceReferenceDate];
   if (_pendingSnapshots == nil) _pendingSnapshots = [[NSMutableArray alloc] init];
   [_pendingSnapshots addObject:p];
-  if (_isSettling) _firstPaint = _lastPaint = 0;   /* the page may have changed since */
   [self _updateActivity];
-  /* The limit has its own timer (which retains the view), so that
-   * snapshots are answered even while the pump can't run: when the app
-   * waits for one in a delegate method the pump called. */
-  if ([_pendingSnapshots count] == 1) [self _endSettlingAfter:1.0];
+  if ([_pendingSnapshots count] == 1) [self _scheduleSnapshots];
 }
 
 static NSArray *
@@ -1552,14 +1552,26 @@ GSWKAllModes(void)
                                    NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode, nil];
 }
 
-- (void)_endSettlingAfter:(NSTimeInterval)delay
+/* Answers the pending snapshots as soon as one is ready, or the oldest
+ * has waited 1 s.  That has its own timer (which retains the view), so
+ * that snapshots are answered even while the pump can't run: when the
+ * app waits for one in a delegate method the pump called. */
+- (void)_scheduleSnapshots
 {
   [NSObject cancelPreviousPerformRequestsWithTarget:self
-                                           selector:@selector(_endSettling)
+                                           selector:@selector(_answerSnapshots)
                                              object:nil];
-  [self performSelector:@selector(_endSettling)
+  if ([_pendingSnapshots count] == 0) return;
+  _GSWKPendingSnapshot *oldest = [_pendingSnapshots objectAtIndex:0];
+  NSTimeInterval delay = oldest->asked + 1.0 - [NSDate timeIntervalSinceReferenceDate];
+  _GSWKPendingSnapshot *p;
+  NSEnumerator *e = [_pendingSnapshots objectEnumerator];
+  while ((p = [e nextObject]) != nil) {
+    if (p->painted) delay = 0;
+  }
+  [self performSelector:@selector(_answerSnapshots)
              withObject:nil
-             afterDelay:delay
+             afterDelay:MAX(delay, 0)
                 inModes:GSWKAllModes()];
 }
 
@@ -1570,35 +1582,56 @@ GSWKAllModes(void)
   _isSettling = YES;
 }
 
-/* The first frame after the page wakes can still show what it showed
- * before, so wait for a pause in the painting, though not long if the
- * page is animated, and at most 1 s: a page with nothing new to paint
- * may send no frame. */
+/* The first frame after the page wakes, or after a snapshot is asked
+ * for, can still show what the page showed before.  So wait for a pause
+ * in the painting, though not long if the page is animated, and at most
+ * 1 s: a page with nothing new to paint may send no frame.  Each
+ * snapshot waits for itself, because the page may have changed since
+ * the one before it was asked for. */
+static BOOL
+GSWKHasPainted(NSTimeInterval first, NSTimeInterval last, NSTimeInterval now)
+{
+  return first != 0 && (now - last >= 0.1 || now - first >= 0.3);
+}
+
 - (void)_settleIfPainted
 {
   if (!_isSettling) return;
   NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-  BOOL painted = _firstPaint != 0 && (now - _lastPaint >= 0.1 || now - _firstPaint >= 0.3);
   if ([_pendingSnapshots count] == 0) {
-    if (painted || now - _settleStart >= 1.0) _isSettling = NO;
+    if (GSWKHasPainted(_firstPaint, _lastPaint, now) || now - _settleStart >= 1.0) {
+      _isSettling = NO;
+    }
     return;
   }
-  if (!painted) return;
+  BOOL more = NO;
+  _GSWKPendingSnapshot *p;
+  NSEnumerator *e = [_pendingSnapshots objectEnumerator];
+  while ((p = [e nextObject]) != nil) {
+    if (p->painted || !GSWKHasPainted(p->firstPaint, _lastPaint, now)) continue;
+    p->painted = more = YES;
+  }
   /* Not from here: the pump can't run again until we return, and the
    * snapshots' handlers may run the run loop. */
-  _firstPaint = _lastPaint = 0;
-  [self _endSettlingAfter:0.0];
+  if (more) [self _scheduleSnapshots];
 }
 
-- (void)_endSettling
+- (void)_answerSnapshots
 {
-  _isSettling = NO;
-  NSArray *done = [[_pendingSnapshots retain] autorelease];
-  [_pendingSnapshots release];
-  _pendingSnapshots = nil;
-  [self _updateActivity];
+  NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+  NSMutableArray *done = [NSMutableArray array];
   _GSWKPendingSnapshot *p;
-  NSEnumerator *e = [done objectEnumerator];
+  NSEnumerator *e = [_pendingSnapshots objectEnumerator];
+  while ((p = [e nextObject]) != nil) {
+    if (p->painted || now - p->asked >= 1.0) [done addObject:p];
+  }
+  /* All this before the handlers, which may ask for more snapshots, or
+   * run the run loop. */
+  [_pendingSnapshots removeObjectsInArray:done];
+  if ([_pendingSnapshots count] == 0) _isSettling = NO;
+  [self _scheduleSnapshots];
+  [self _updateActivity];
+  e = [done objectEnumerator];
   while ((p = [e nextObject]) != nil) {
     [self _snapshotLastFrame:p->configuration completionHandler:p->handler];
   }
@@ -1743,6 +1776,11 @@ GSWKAllModes(void)
   if (_isSettling) {
     _lastPaint = [NSDate timeIntervalSinceReferenceDate];
     if (_firstPaint == 0) _firstPaint = _lastPaint;
+    _GSWKPendingSnapshot *p;
+    NSEnumerator *e = [_pendingSnapshots objectEnumerator];
+    while ((p = [e nextObject]) != nil) {
+      if (p->firstPaint == 0) p->firstPaint = _lastPaint;
+    }
   }
 }
 
