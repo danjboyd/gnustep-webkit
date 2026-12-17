@@ -351,6 +351,7 @@ static void gswk_im_context_init(GSWKIMContext *im)
   /* WPE rendering. */
   struct wpe_view_backend_exportable_fdo *_exportable;  /* owned by _view, via _exportLink */
   struct GSWPE_ExportLink *_exportLink;
+  BOOL                                    _activityTold;  /* libwpe knows WebKit's initial state */
   uint32_t                                _width;
   uint32_t                                _height;
 
@@ -636,22 +637,27 @@ static void gswk_im_context_init(GSWKIMContext *im)
   [_downloads removeObjectIdenticalTo:d];
 }
 
-- (void)setFocused:(BOOL)focused
+- (void)setVisible:(BOOL)visible
+          inWindow:(BOOL)inWindow
+           focused:(BOOL)focused
 {
   if (_exportable == NULL) return;
   struct wpe_view_backend *backend =
       wpe_view_backend_exportable_fdo_get_view_backend(_exportable);
-  if (focused) {
-    /* All three: WebKit starts with every state on, and takes the first
-     * state it is told as the whole. */
-    wpe_view_backend_add_activity_state(backend,
-        wpe_view_activity_state_visible | wpe_view_activity_state_focused
-        | wpe_view_activity_state_in_window);
-  } else {
-    wpe_view_backend_add_activity_state(backend,
-        wpe_view_activity_state_visible | wpe_view_activity_state_in_window);
-    wpe_view_backend_remove_activity_state(backend, wpe_view_activity_state_focused);
+  const uint32_t all = wpe_view_activity_state_visible
+      | wpe_view_activity_state_focused | wpe_view_activity_state_in_window;
+  uint32_t on = (visible  ? wpe_view_activity_state_visible   : 0)
+              | (inWindow ? wpe_view_activity_state_in_window : 0)
+              | (focused  ? wpe_view_activity_state_focused   : 0);
+  if (!_activityTold) {
+    /* WebKit starts with every state on but libwpe with none, and libwpe
+     * passes on only what changes: turning a state off would be lost.
+     * Begin where WebKit is. */
+    wpe_view_backend_add_activity_state(backend, all);
+    _activityTold = YES;
   }
+  wpe_view_backend_add_activity_state(backend, on);
+  wpe_view_backend_remove_activity_state(backend, all & ~on);
 }
 
 - (void)shutdown
@@ -1396,6 +1402,9 @@ static guint GSWPE_CharOffset(NSString *s, NSUInteger utf16)
    * run loop gets control back. */
   while (g_main_context_iteration(ctx, FALSE)) {
   }
+  /* GNUstep doesn't say when a window is ordered in or out, nor when an
+   * ancestor view is hidden, so the views look for themselves. */
+  GSWKUpdateAllViewActivity();
 }
 @end
 

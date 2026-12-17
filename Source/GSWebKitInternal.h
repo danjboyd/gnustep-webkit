@@ -134,6 +134,11 @@ extern void _GSWKStartSchemeTask(void *req, id handler, id webView);
 extern void GSWebKitEnsureGLibPump(void);
 extern BOOL GSWebKitGLibPumpIsRunning(void);
 
+/* Has every WKWebView tell its page about changes to whether it is on
+ * screen, in a window, and focused.  Cheap when nothing changed; the
+ * pump calls it each time round. */
+extern void GSWKUpdateAllViewActivity(void);
+
 @class WKHTTPCookieStore;
 @interface WKHTTPCookieStore (Internal)
 - (instancetype)_initWithCookieManager:(void *)manager;

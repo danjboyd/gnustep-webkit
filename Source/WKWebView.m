@@ -23,6 +23,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <time.h>
 
 /* X11 keysym values for named keys.  Copied here rather than dragging
  * in <X11/keysymdef.h> as a hard build dependency. */
@@ -89,6 +90,65 @@ static int GSWK_TraceEvents(void)
 @end
 
 
+/* Seconds that setting the system's clock doesn't change.  GNUstep's
+ * timers do go by that clock: when it is set back, every NSTimer in the
+ * app, the GLib pump's included, stops until it has caught up.  So the
+ * pump can't make up for a late -_answerSnapshots. */
+static NSTimeInterval
+GSWKNow(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+/* A snapshot waiting for the page to paint. */
+@interface _GSWKPendingSnapshot : NSObject
+{
+@public
+  WKSnapshotConfiguration *configuration;
+  void (^handler)(NSImage *, NSError *);
+  NSTimeInterval asked;
+  NSTimeInterval firstPaint;   /* since then; 0: none */
+  BOOL painted;                /* long enough ago: see -_settleIfPainted */
+}
+@end
+@implementation _GSWKPendingSnapshot
+- (void)dealloc
+{
+  [configuration release];
+  [handler release];
+  [super dealloc];
+}
+@end
+
+@interface WKWebView (GSActivity)
+- (void)_updateActivity;
+- (void)_startSettling;
+- (void)_settleIfPainted;
+- (void)_scheduleSnapshots;
+- (BOOL)_isOnScreen;
+@end
+
+/* Every live view, not retained.  Main thread only. */
+static NSHashTable *GSWKLiveViews = nil;
+
+void
+GSWKUpdateAllViewActivity(void)
+{
+  if ([GSWKLiveViews count] == 0) return;
+  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+  /* A copy, which retains them. */
+  NSEnumerator *e = [[GSWKLiveViews allObjects] objectEnumerator];
+  WKWebView *v;
+  while ((v = [e nextObject]) != nil) {
+    [v _updateActivity];
+    [v _settleIfPainted];
+  }
+  [pool release];
+}
+
+
 @implementation WKWebView
 {
   WKWebViewConfiguration   *_configuration;
@@ -149,6 +209,18 @@ static int GSWK_TraceEvents(void)
    * (KVC drawsBackground, as on macOS). */
   BOOL _drawsBackground;
 
+  /* What the page was last told: see -_updateActivity. */
+  BOOL _isFocused;       /* first responder */
+  BOOL _activityKnown;
+  BOOL _toldVisible, _toldInWindow, _toldFocused;
+
+  /* The page has just become visible, and its last frame may be from
+   * before: see -_settleIfPainted. */
+  BOOL _isSettling;
+  NSTimeInterval _settleStart;
+  NSTimeInterval _firstPaint, _lastPaint;   /* since then; 0: none */
+  NSMutableArray *_pendingSnapshots;        /* _GSWKPendingSnapshot, waiting for that */
+
   /* Without a background, frames are blended through this off-screen
    * window, kept while the frame size stays the same: GNUstep's
    * -drawInRect:...hints: would make a new window for every frame. */
@@ -205,6 +277,13 @@ static int GSWK_TraceEvents(void)
   /* Rule lists added or removed later reach the engine too. */
   [[_configuration userContentController] _addWebView:self];
 
+  if (GSWKLiveViews == nil) {
+    GSWKLiveViews = [[NSHashTable hashTableWithOptions:
+        NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality] retain];
+  }
+  [GSWKLiveViews addObject:self];
+  [self _updateActivity];
+
   return self;
 }
 
@@ -222,6 +301,7 @@ static int GSWK_TraceEvents(void)
 
 - (void)dealloc
 {
+  [GSWKLiveViews removeObject:self];
   [NSObject cancelPreviousPerformRequestsWithTarget:self];
   [[_configuration userContentController] _removeWebView:self];
   if (_backend != nil) {
@@ -243,6 +323,7 @@ static int GSWK_TraceEvents(void)
   }
   [_engineCursor release];
   [_mouseTargetInfo release];
+  [_pendingSnapshots release];
   [super dealloc];
 }
 
@@ -307,16 +388,49 @@ static int GSWK_TraceEvents(void)
 /* The page has the keyboard focus while the view is first responder. */
 - (BOOL)becomeFirstResponder
 {
-  [_backend setFocused:YES];
+  _isFocused = YES;
+  [self _updateActivity];
   return YES;
 }
 
 - (BOOL)resignFirstResponder
 {
   [self _forgetTab];
-  [_backend setFocused:NO];
+  _isFocused = NO;
+  [self _updateActivity];
   return YES;
 }
+
+/* Tells the page what has changed about its view.  It is visible when
+ * it is in a window that is on screen (not ordered out or miniaturized)
+ * and neither it nor a view above it is hidden: otherwise WebKit stops
+ * painting and animating it, and document.hidden is true.  The focus
+ * has no say in that. */
+- (BOOL)_isOnScreen
+{
+  return [[self window] isVisible] && ![self isHiddenOrHasHiddenAncestor];
+}
+
+- (void)_updateActivity
+{
+  if (_backend == nil) return;
+  BOOL inWindow = ([self window] != nil);
+  BOOL visible = [self _isOnScreen];
+  /* A page that isn't on screen paints only while it counts as visible. */
+  if ([_pendingSnapshots count] > 0) visible = inWindow = YES;
+  if (visible && !(_activityKnown && _toldVisible)) [self _startSettling];
+  if (_activityKnown && visible == _toldVisible && inWindow == _toldInWindow
+      && _isFocused == _toldFocused) {
+    return;
+  }
+  _activityKnown = YES;
+  _toldVisible = visible;
+  _toldInWindow = inWindow;
+  _toldFocused = _isFocused;
+  GSWK_TRACE("activity visible=%d inWindow=%d focused=%d", visible, inWindow, _isFocused);
+  [_backend setVisible:visible inWindow:inWindow focused:_isFocused];
+}
+
 
 - (void)setFrameSize:(NSSize)newSize
 {
@@ -345,6 +459,8 @@ static int GSWK_TraceEvents(void)
 - (void)viewDidMoveToWindow
 {
   [super viewDidMoveToWindow];
+  /* A window being deallocated doesn't have its first responder resign. */
+  if ([[self window] firstResponder] != self) _isFocused = NO;
   [self _updateTrackingArea];
   /* AppKit only delivers -mouseMoved: when the window is opted in.
    * Without this, the tracking rect still gives us mouseEntered:
@@ -1428,6 +1544,114 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
 - (void)takeSnapshotWithConfiguration:(WKSnapshotConfiguration *)config
                      completionHandler:(void (^)(NSImage *, NSError *))completionHandler
 {
+  if (completionHandler == nil) return;
+  [self _updateActivity];
+  if (_toldVisible && !_isSettling && [self _isOnScreen]) {
+    [self _snapshotLastFrame:config completionHandler:completionHandler];
+    return;
+  }
+  /* The page isn't on screen, or only just is: it hasn't been painting,
+   * so its last frame is out of date, or there is none.  Have it paint,
+   * as if visible. */
+  _GSWKPendingSnapshot *p = [[[_GSWKPendingSnapshot alloc] init] autorelease];
+  p->configuration = [config copy];
+  p->handler = [completionHandler copy];
+  p->asked = GSWKNow();
+  if (_pendingSnapshots == nil) _pendingSnapshots = [[NSMutableArray alloc] init];
+  [_pendingSnapshots addObject:p];
+  [self _updateActivity];
+  if ([_pendingSnapshots count] == 1) [self _scheduleSnapshots];
+}
+
+static NSArray *
+GSWKAllModes(void)
+{
+  return [NSArray arrayWithObjects:NSDefaultRunLoopMode, NSRunLoopCommonModes,
+                                   NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode, nil];
+}
+
+/* Answers a pending snapshot as soon as one is ready, or the oldest
+ * has waited 1 s.  That has its own timer (which retains the view), so
+ * that snapshots are answered even while the pump can't run: when the
+ * app waits for one in a delegate method the pump called. */
+- (void)_scheduleSnapshots
+{
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(_answerSnapshots)
+                                             object:nil];
+  if ([_pendingSnapshots count] == 0) return;
+  _GSWKPendingSnapshot *oldest = [_pendingSnapshots objectAtIndex:0];
+  NSTimeInterval delay = oldest->asked + 1.0 - GSWKNow();
+  _GSWKPendingSnapshot *p;
+  NSEnumerator *e = [_pendingSnapshots objectEnumerator];
+  while ((p = [e nextObject]) != nil) {
+    if (p->painted) delay = 0;
+  }
+  [self performSelector:@selector(_answerSnapshots)
+             withObject:nil
+             afterDelay:MAX(delay, 0)
+                inModes:GSWKAllModes()];
+}
+
+- (void)_startSettling
+{
+  _settleStart = GSWKNow();
+  _firstPaint = _lastPaint = 0;
+  _isSettling = YES;
+}
+
+/* The first frame after the page wakes, or after a snapshot is asked
+ * for, can still show what the page showed before.  So wait for a pause
+ * in the painting, though not long if the page is animated, and at most
+ * 1 s: a page with nothing new to paint may send no frame.  Each
+ * snapshot waits for itself, because the page may have changed since
+ * the one before it was asked for. */
+static BOOL
+GSWKHasPainted(NSTimeInterval first, NSTimeInterval last, NSTimeInterval now)
+{
+  return first != 0 && (now - last >= 0.1 || now - first >= 0.3);
+}
+
+- (void)_settleIfPainted
+{
+  if (!_isSettling && [_pendingSnapshots count] == 0) return;
+  NSTimeInterval now = GSWKNow();
+  if (GSWKHasPainted(_firstPaint, _lastPaint, now) || now - _settleStart >= 1.0) {
+    _isSettling = NO;
+  }
+  BOOL more = NO;
+  _GSWKPendingSnapshot *p;
+  NSEnumerator *e = [_pendingSnapshots objectEnumerator];
+  while ((p = [e nextObject]) != nil) {
+    if (p->painted || !GSWKHasPainted(p->firstPaint, _lastPaint, now)) continue;
+    p->painted = more = YES;
+  }
+  /* Not from here: the pump can't run again until we return, and the
+   * snapshots' handlers may run the run loop. */
+  if (more) [self _scheduleSnapshots];
+}
+
+/* Answers one, and schedules the rest first: its handler may ask for
+ * more, run the run loop until another is answered, or raise. */
+- (void)_answerSnapshots
+{
+  NSTimeInterval now = GSWKNow();
+  _GSWKPendingSnapshot *p, *ready = nil;
+  NSEnumerator *e = [_pendingSnapshots objectEnumerator];
+  while (ready == nil && (p = [e nextObject]) != nil) {
+    if (p->painted || now - p->asked >= 1.0) ready = [[p retain] autorelease];
+  }
+  if (ready != nil) [_pendingSnapshots removeObjectIdenticalTo:ready];
+  [self _scheduleSnapshots];
+  if (ready == nil) return;   /* the timer was early */
+  if ([_pendingSnapshots count] == 0) _isSettling = NO;
+  [self _updateActivity];
+  [self _snapshotLastFrame:ready->configuration completionHandler:ready->handler];
+}
+
+- (void)_snapshotLastFrame:(WKSnapshotConfiguration *)config
+         completionHandler:(void (^)(NSImage *, NSError *))completionHandler
+{
   /* The latest frame the engine delivered: the visible viewport.
    * config.rect (view coordinates, top-left origin; empty = the whole
    * view) crops it, and config.snapshotWidth (points; 0 = the rect's
@@ -1561,6 +1785,15 @@ static NSBitmapImageRep *GSWKCropScale(NSBitmapImageRep *src,
 {
   (void)backend;
   [self setNeedsDisplay:YES];
+  if (_isSettling || [_pendingSnapshots count] > 0) {
+    _lastPaint = GSWKNow();
+    if (_firstPaint == 0) _firstPaint = _lastPaint;
+    _GSWKPendingSnapshot *p;
+    NSEnumerator *e = [_pendingSnapshots objectEnumerator];
+    while ((p = [e nextObject]) != nil) {
+      if (p->firstPaint == 0) p->firstPaint = _lastPaint;
+    }
+  }
 }
 
 - (BOOL)backendWantsNavigationPolicy:(GSWebKitBackend *)backend

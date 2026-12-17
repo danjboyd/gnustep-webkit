@@ -12,6 +12,7 @@
 #import <WebKit/WebKit.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <objc/runtime.h>
 
 @interface WKWebsiteDataStore (_Test)
 + (unsigned)_wpeDataTypesFromSet:(NSSet<NSString *> *)dataTypes;
@@ -1212,6 +1213,213 @@ static void test_WKWebView_tabLateAnswers(void)
   }
 }
 
+/* Records what the page would be told about its view. */
+@interface _TestActivityBackend : NSObject
+{
+@public
+  NSMutableArray *told;
+  int page;      /* what the page shows... */
+  int painted;   /* ...showed when it last painted... */
+  int taken;     /* ...and what the last snapshot shows */
+}
+@end
+@implementation _TestActivityBackend
+- (NSBitmapImageRep *)takeCurrentFrame { taken = painted; return nil; }
+- (void)setVisible:(BOOL)v inWindow:(BOOL)w focused:(BOOL)f
+{
+  [told addObject:[NSString stringWithFormat:@"%@%@%@",
+                   v ? @"v" : @"-", w ? @"w" : @"-", f ? @"f" : @"-"]];
+}
+@end
+
+@interface _TestActivityWindow : NSObject
+{
+@public
+  BOOL visible;
+}
+@end
+@implementation _TestActivityWindow
+- (BOOL)isVisible { return visible; }
+@end
+
+@interface WKWebView (_TestActivity)
+- (void)_updateActivity;
+- (void)_settleIfPainted;
+- (void)backendFrameDidChange:(id)backend;
+@end
+
+@interface _TestActivityView : WKWebView
+{
+@public
+  _TestActivityWindow *testWindow;
+  BOOL hiddenAncestor;
+}
+@end
+@implementation _TestActivityView
+- (NSWindow *)window { return (NSWindow *)testWindow; }
+- (BOOL)isHiddenOrHasHiddenAncestor { return hiddenAncestor; }
+- (void)setNeedsDisplay:(BOOL)flag { (void)flag; }
+@end
+
+static void test_WKWebView_activity(void)
+{
+  fprintf(stderr, "[test_WKWebView_activity]\n");
+  _TestActivityView *v = [_TestActivityView alloc];   /* deliberately leaked: never initialised */
+  _TestActivityBackend *b = [_TestActivityBackend new];
+  b->told = [NSMutableArray new];
+  object_setIvar(v, class_getInstanceVariable([WKWebView class], "_backend"), b);
+  _TestActivityWindow *w = [_TestActivityWindow new];
+#define TOLD(n, what, why) \
+    EXPECT([b->told count] == (n) && [[b->told lastObject] isEqual:(what)], why)
+
+  [v _updateActivity];
+  TOLD(1, @"---", "a new view says it is off screen and not focused");
+  [v _updateActivity];
+  TOLD(1, @"---", "and says it once");
+  [v becomeFirstResponder];
+  TOLD(2, @"--f", "focus doesn't make a windowless view visible");
+  [v resignFirstResponder];
+  TOLD(3, @"---", "nor does losing it");
+  v->testWindow = w;
+  [v _updateActivity];
+  TOLD(4, @"-w-", "in a window that isn't on screen");
+  [v becomeFirstResponder];
+  TOLD(5, @"-wf", "focus doesn't make it visible there either");
+  w->visible = YES;
+  [v _updateActivity];
+  TOLD(6, @"vwf", "the window comes on screen: visible, still focused");
+  v->hiddenAncestor = YES;
+  [v _updateActivity];
+  TOLD(7, @"-wf", "a hidden ancestor hides it; its focus is reported as it is");
+  [v resignFirstResponder];
+  TOLD(8, @"-w-", "losing the focus doesn't make a hidden view visible");
+  v->hiddenAncestor = NO;
+  [v _updateActivity];
+  TOLD(9, @"vw-", "shown again, unfocused");
+  v->testWindow = nil;
+  [v _updateActivity];
+  TOLD(10, @"---", "taken out of the window");
+  v->testWindow = w;
+  [v _updateActivity];
+  TOLD(11, @"vw-", "and put back");
+#undef TOLD
+}
+
+/* Snapshots that overlap, with a page that paints when the test says. */
+static void snap_paint(_TestActivityView *v, _TestActivityBackend *b)
+{
+  b->painted = b->page;
+  [v backendFrameDidChange:nil];
+}
+
+/* Runs the run loop, and does what the GLib pump does for views, until
+ * *answers is n or limit seconds have passed. */
+static BOOL snap_wait(_TestActivityView *v, int *answers, int n, NSTimeInterval limit)
+{
+  NSDate *end = [NSDate dateWithTimeIntervalSinceNow:limit];
+  while (*answers < n && [end timeIntervalSinceNow] > 0) {
+    NSAutoreleasePool *pool = [NSAutoreleasePool new];
+    [v _updateActivity];
+    [v _settleIfPainted];
+    @try {
+      [[NSRunLoop currentRunLoop]
+          runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    } @catch (NSException *e) {
+      (void)e;   /* from a handler, if the run loop lets it through */
+    }
+    [pool release];
+  }
+  return *answers == n;
+}
+
+/* Asks for a snapshot; *answers counts its answers, and *shows is what
+ * it shows. */
+static void snap_ask(_TestActivityView *v, _TestActivityBackend *b, int *answers, int *shows)
+{
+  [v takeSnapshotWithConfiguration:nil
+                 completionHandler:^(NSImage *image, NSError *error) {
+    (void)image; (void)error;   /* the test's backend has no pixels */
+    (*answers)++;
+    *shows = b->taken;
+  }];
+}
+
+static void test_WKWebView_overlapping_snapshots(void)
+{
+  fprintf(stderr, "[test_WKWebView_overlapping_snapshots]\n");
+  /* Static, because an answer that comes after all writes to them. */
+  static int first, second, shows1, shows2, never;
+  static BOOL inside;
+  _TestActivityView *v = [_TestActivityView alloc];   /* deliberately leaked: never initialised */
+  _TestActivityBackend *b = [_TestActivityBackend new];
+  b->told = [NSMutableArray new];
+  object_setIvar(v, class_getInstanceVariable([WKWebView class], "_backend"), b);
+  _TestActivityWindow *w = [_TestActivityWindow new];
+#define HIDDEN_AGAIN() \
+    snap_wait(v, &never, 1, 0.1); \
+    EXPECT([[b->told lastObject] hasPrefix:@"-"], "the page is hidden again")
+
+  /* The page changes late in the first one's second. */
+  b->page = 1;
+  snap_paint(v, b);
+  snap_ask(v, b, &first, &shows1);
+  snap_wait(v, &never, 1, 0.9);
+  b->page = 2;
+  snap_ask(v, b, &second, &shows2);
+  EXPECT(snap_wait(v, &first, 1, 5) && shows1 == 1,
+          "a page that sends no frame: answered all the same");
+  snap_paint(v, b);
+  EXPECT(snap_wait(v, &second, 1, 5) && shows2 == 2,
+          "a snapshot asked for just before that shows the page as it was when asked");
+  HIDDEN_AGAIN();
+
+  /* One frame readies two, and the first's handler waits for the second. */
+  first = second = 0;
+  [v takeSnapshotWithConfiguration:nil
+                 completionHandler:^(NSImage *image, NSError *error) {
+    (void)image; (void)error;
+    first++;
+    inside = snap_wait(v, &second, 1, 3);
+  }];
+  snap_ask(v, b, &second, &shows2);
+  snap_paint(v, b);
+  snap_wait(v, &first, 1, 5);
+  EXPECT(inside, "a handler can wait for the snapshot asked for after its own");
+  snap_wait(v, &second, 1, 5);
+  snap_wait(v, &never, 1, 0.2);
+  EXPECT(first == 1 && second == 1, "and each is answered once");
+  HIDDEN_AGAIN();
+
+  /* The same, but the first's handler raises. */
+  first = second = 0;
+  [v takeSnapshotWithConfiguration:nil
+                 completionHandler:^(NSImage *image, NSError *error) {
+    (void)image; (void)error;
+    first++;
+    [NSException raise:@"WKTest" format:@"raised by a snapshot handler, on purpose"];
+  }];
+  snap_ask(v, b, &second, &shows2);
+  snap_paint(v, b);
+  snap_wait(v, &second, 1, 3);
+  snap_wait(v, &never, 1, 0.2);
+  EXPECT(first == 1 && second == 1, "a handler that raises doesn't cost the next its answer");
+  HIDDEN_AGAIN();
+
+  /* On screen and settled, though one asked for before is still waiting. */
+  first = second = 0;
+  v->testWindow = w;
+  w->visible = YES;
+  [v _updateActivity];
+  snap_paint(v, b);
+  snap_wait(v, &never, 1, 0.05);
+  snap_ask(v, b, &first, &shows1);
+  snap_wait(v, &never, 1, 0.4);
+  snap_ask(v, b, &second, &shows2);
+  EXPECT(second == 1, "on screen and settled: answered at once, whatever else waits");
+  EXPECT(snap_wait(v, &first, 1, 5), "and the one that waited is answered too");
+#undef HIDDEN_AGAIN
+}
+
 int main(int argc, const char *argv[])
 {
   NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -1262,6 +1470,8 @@ int main(int argc, const char *argv[])
   test_WKWebView_navigationPolicy();
   test_WKWebView_textInputClient();
   test_WKWebView_tabLateAnswers();
+  test_WKWebView_activity();
+  test_WKWebView_overlapping_snapshots();
   test_WKContentRuleListStore();
   test_WKWebpagePreferences();
   test_WKDownload();
