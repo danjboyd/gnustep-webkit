@@ -24,6 +24,41 @@ function.
 
 ## Integration tests — `Tests/run_tests.sh`
 
+**Run them through `Tests/run_isolated.sh`.** The suite starts Xvfb, gpbs,
+the demo and WebKit's helper processes, and GNUstep writes user defaults.
+`run_isolated.sh` keeps all of that inside an unprivileged user, mount and
+PID namespace, so it is safe on a shared host (no sudo):
+
+- every process the suite starts dies with the namespace, and nothing
+  outside it is ever signalled (no `pkill` by name);
+- GNUstep's home is a disposable directory, and `run_tests.sh` proves it
+  with a one-time token and `gspath` before starting anything;
+- /tmp is private, Xvfb picks a free display, and the session bus is a
+  bare private bus (`--bus none` for none);
+- WebKit's own sandbox stays on;
+- `--timeout SECS` (default 1800) kills the whole run. A ^C, or even a
+  SIGKILL of the wrapper, takes the namespace down with it.
+
+```sh
+export GNUSTEP_SH=$ROOT/System/Library/Makefiles/GNUstep.sh   # a gnustep-cli root
+export GNUSTEP_CONFIG_FILE=$ROOT/etc/GNUstep/GNUstep.conf
+Tests/run_isolated.sh                           # all tests
+Tests/run_isolated.sh paste form_typing         # some tests
+Tests/run_isolated.sh --wpe-root ~/wpe-root     # WPE from unpacked .debs
+```
+
+Exit status: 0 all passed, 1 failures, 2 isolation missing (nothing was
+started), 3 timeout, 130 interrupted.  `run_tests.sh` on its own refuses
+with exit 2.  `--self-test` adds two fixtures (`selftest_fail`,
+`selftest_hang`) for checking the runner itself.
+
+What a run leaves behind: normally nothing.  The private /tmp goes with the
+namespace, and the logs in it, so `WKDEMO_KEEP_LOGS` has no effect here:
+redirect the runner's output to keep a record.  The disposable home is a folder
+`wktest-isolated.XXXXXX` in `$TMPDIR` (or /tmp), removed at the end.  Only if
+the runner itself is killed with SIGKILL does that folder stay; every process
+is gone by then, and you can delete it.
+
 End-to-end tests that boot an Xvfb, start `gpbs`, launch a fresh
 `WebKitDemo.app`, drive it through a stdin command channel
 (`GOTO` / `EVAL` / `RESIZE` / `COOKIE_SET` / `COOKIE_LIST` /
@@ -32,10 +67,9 @@ End-to-end tests that boot an Xvfb, start `gpbs`, launch a fresh
 JavaScript evaluation of expected DOM / window state).
 
 ```sh
-./Tests/run_tests.sh                # all tests
-./Tests/run_tests.sh paste          # one test by name
-WKDEMO_KEEP_LOGS=1 ./Tests/run_tests.sh paste     # keep /tmp/wkdemo-tests.XXX/
-WKDEMO_TRACE_EVENTS=1 ./Tests/run_tests.sh drag_select  # per-event logging
+Tests/run_isolated.sh                # all tests
+Tests/run_isolated.sh paste          # one test by name
+WKDEMO_TRACE_EVENTS=1 Tests/run_isolated.sh drag_select  # per-event logging
 ```
 
 Current count: **43 assertions across 22 test functions.**
