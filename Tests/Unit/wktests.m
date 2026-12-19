@@ -680,6 +680,146 @@ static void test_WKWebView_findSelectorNames(void)
   EXPECT(handled == 1, "forwards the completion handler");
 }
 
+/* Opening a link in a new window asks the UI delegate for a view, with
+ * window features that are all unspecified, never nil.
+ *
+ * The original view is a WKWebView initialised as a plain NSView, so it
+ * has no engine (WKWebView's own initialiser would start WPE) and is
+ * released normally.  The delegate's new view is a lightweight double
+ * that only records loads. */
+@interface WKWebView (TestOpenInNewWindow)
+- (void)_openInNewWindow:(NSString *)urlString;
+@end
+
+@interface _TestLoadView : WKWebView
+{
+@public
+  int loads;
+  NSURL *lastURL;
+}
+@end
+@implementation _TestLoadView
+- (WKNavigation *)loadRequest:(NSURLRequest *)request
+{
+  loads++;
+  [lastURL release];
+  lastURL = [[request URL] retain];
+  return nil;
+}
+- (void)dealloc
+{
+  [lastURL release];
+  [super dealloc];
+}
+@end
+
+/* A _TestLoadView with NSView's initialisation only: no engine. */
+static _TestLoadView *engineless_load_view(void)
+{
+  _TestLoadView *v = [_TestLoadView alloc];
+  id (*init)(id, SEL, NSRect) = (id (*)(id, SEL, NSRect))
+      class_getMethodImplementation([NSView class], @selector(initWithFrame:));
+  return init(v, @selector(initWithFrame:), NSMakeRect(0, 0, 10, 10));
+}
+
+@interface _TestNewViewDouble : NSObject
+{
+@public
+  int loads;
+  NSURL *lastURL;
+}
+@end
+@implementation _TestNewViewDouble
+- (WKNavigation *)loadRequest:(NSURLRequest *)request
+{
+  loads++;
+  [lastURL release];
+  lastURL = [[request URL] retain];
+  return nil;
+}
+- (void)dealloc
+{
+  [lastURL release];
+  [super dealloc];
+}
+@end
+
+@interface _TestUIDelegate : NSObject <WKUIDelegate>
+{
+@public
+  int calls;
+  WKWindowFeatures *lastFeatures;
+  WKNavigationAction *lastAction;
+  id viewToReturn;   /* not retained: the test owns it */
+}
+@end
+@implementation _TestUIDelegate
+- (WKWebView *)webView:(WKWebView *)webView
+    createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+               forNavigationAction:(WKNavigationAction *)navigationAction
+                    windowFeatures:(WKWindowFeatures *)windowFeatures
+{
+  (void)webView; (void)configuration;
+  calls++;
+  [lastFeatures release];
+  lastFeatures = [windowFeatures retain];
+  [lastAction release];
+  lastAction = [navigationAction retain];
+  return (WKWebView *)viewToReturn;
+}
+- (void)dealloc
+{
+  [lastFeatures release];
+  [lastAction release];
+  [super dealloc];
+}
+@end
+
+static void test_WKWebView_openInNewWindow(void)
+{
+  fprintf(stderr, "[WKWebView open link in new window]\n");
+  NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+  WKWindowFeatures *empty = [[[WKWindowFeatures alloc] init] autorelease];
+  EXPECT(empty != nil
+         && [empty menuBarVisibility] == nil && [empty statusBarVisibility] == nil
+         && [empty toolbarsVisibility] == nil && [empty allowsResizing] == nil
+         && [empty x] == nil && [empty y] == nil
+         && [empty width] == nil && [empty height] == nil,
+         "new WKWindowFeatures leaves every feature unspecified");
+
+  _TestUIDelegate *ui = [[_TestUIDelegate alloc] init];
+  _TestNewViewDouble *newView = [[_TestNewViewDouble alloc] init];
+  _TestLoadView *v = engineless_load_view();
+  EXPECT(v != nil, "test view initialised without an engine");
+  ui->viewToReturn = newView;
+  [v setUIDelegate:ui];
+  [v _openInNewWindow:@"http://h/page.html"];
+  EXPECT(ui->calls == 1, "asks the UI delegate for a new view");
+  EXPECT([ui->lastFeatures isKindOfClass:[WKWindowFeatures class]],
+         "passes a WKWindowFeatures, not nil");
+  EXPECT([ui->lastFeatures width] == nil && [ui->lastFeatures menuBarVisibility] == nil,
+         "with nothing specified");
+  EXPECT([ui->lastAction navigationType] == WKNavigationTypeLinkActivated
+         && [[[[ui->lastAction request] URL] absoluteString] isEqualToString:@"http://h/page.html"],
+         "the action is a link to the URL");
+  EXPECT(newView->loads == 1
+         && [[newView->lastURL absoluteString] isEqualToString:@"http://h/page.html"],
+         "loads the URL in the delegate's view");
+  EXPECT(v->loads == 0, "not in the original view");
+
+  ui->viewToReturn = nil;
+  [v _openInNewWindow:@"http://h/other.html"];
+  EXPECT(ui->calls == 2 && v->loads == 1
+         && [[v->lastURL absoluteString] isEqualToString:@"http://h/other.html"],
+         "with no view from the delegate, loads it in the original view");
+
+  [v setUIDelegate:nil];
+  [v release];
+  [newView release];
+  [ui release];
+  [pool release];
+}
+
 /* Which download belongs to which response.  The host methods the
  * engine calls, declared here as the backend sees them. */
 @interface WKWebView (TestDownloadHost)
@@ -1462,6 +1602,7 @@ int main(int argc, const char *argv[])
   test_WKFindConfiguration_copy();
   test_WKFindResult();
   test_WKWebView_findSelectorNames();
+  test_WKWebView_openInNewWindow();
   test_WKWebView_downloadResponseMatching();
   test_WKUserScript_defaults();
   test_WKContentWorld_defaultClient();

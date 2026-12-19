@@ -871,7 +871,7 @@ static uint32_t GSWK_TimestampFromEvent(NSEvent *event)
     WKWebView *newView = [_UIDelegate webView:self
                 createWebViewWithConfiguration:cfg
                            forNavigationAction:act
-                                windowFeatures:nil];
+                                windowFeatures:[[[WKWindowFeatures alloc] init] autorelease]];
     if (newView != nil) {
       [newView loadRequest:req];
       return;

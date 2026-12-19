@@ -14,6 +14,7 @@
 #import <WebKit/WKFoundation.h>
 #import <WebKit/WKFrameInfo.h>
 #import <WebKit/WKNavigationAction.h>
+#import <WebKit/WKWindowFeatures.h>
 
 @class WKWebView;
 @class WKWebViewConfiguration;
@@ -26,7 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable WKWebView *)webView:(WKWebView *)webView
                 createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
                            forNavigationAction:(WKNavigationAction *)navigationAction
-                                windowFeatures:(id)windowFeatures;
+                                windowFeatures:(WKWindowFeatures *)windowFeatures;
 
 - (void)webViewDidClose:(WKWebView *)webView;
 
