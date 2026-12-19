@@ -103,6 +103,147 @@ GSWKNow(void)
 }
 
 /* A snapshot waiting for the page to paint. */
+/* The prompt() panel used when the UI delegate doesn't provide one.
+ * Its buttons stop the modal loop with NSAlert's return codes. */
+@interface _GSWKPromptPanelTarget : NSObject
+- (void)ok:(id)sender;
+- (void)cancel:(id)sender;
+@end
+@implementation _GSWKPromptPanelTarget
+- (void)ok:(id)sender
+{
+  (void)sender;
+  [NSApp stopModalWithCode:NSAlertFirstButtonReturn];
+}
+- (void)cancel:(id)sender
+{
+  (void)sender;
+  [NSApp stopModalWithCode:NSAlertSecondButtonReturn];
+}
+@end
+
+/* Return and Escape answer the panel even when it isn't the key
+ * window (no window manager, or one that refuses focus): AppKit then
+ * looks for key equivalents in another window, and the field editor
+ * would take the key.  Text still being edited is kept: the caller
+ * validates the field before reading it. */
+@interface _GSWKPromptPanel : NSPanel
+{
+@public
+  NSButton *okButton;
+  NSButton *cancelButton;
+}
+@end
+@implementation _GSWKPromptPanel
+- (void)sendEvent:(NSEvent *)event
+{
+  if ([event type] == NSKeyDown
+      && ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask
+                                   | NSAlternateKeyMask)) == 0) {
+    NSString *c = [event charactersIgnoringModifiers];
+    if ([c isEqualToString:@"\r"] || [c isEqualToString:@"\003"]) {
+      [okButton performClick:self];
+      return;
+    }
+    if ([c isEqualToString:@"\033"]) {
+      [cancelButton performClick:self];
+      return;
+    }
+  }
+  [super sendEvent:event];
+}
+@end
+
+/* The tallest the message gets before it scrolls. */
+#define GSWK_PROMPT_MESSAGE_MAX 240.0
+
+/* Runs the panel; the field's text on OK, nil on Cancel.  The message
+ * wraps, and the panel grows to fit it, up to GSWK_PROMPT_MESSAGE_MAX;
+ * a longer one scrolls. */
+static NSString *GSWKRunPromptPanel(NSString *message, NSString *defaultText)
+{
+  const CGFloat width = 360, margin = 16;
+  NSSize box = [NSScrollView contentSizeForFrameSize:NSMakeSize(width - 2 * margin, 100)
+                               hasHorizontalScroller:NO
+                                 hasVerticalScroller:YES
+                                          borderType:NSNoBorder];
+  NSTextView *text = [[[NSTextView alloc]
+      initWithFrame:NSMakeRect(0, 0, box.width, 10)] autorelease];
+  [text setEditable:NO];
+  [text setSelectable:YES];
+  [text setDrawsBackground:NO];
+  [text setHorizontallyResizable:NO];
+  [text setVerticallyResizable:YES];
+  [text setMinSize:NSMakeSize(box.width, 0)];
+  [text setMaxSize:NSMakeSize(box.width, 1e7)];
+  [[text textContainer] setWidthTracksTextView:YES];
+  [text setString:message ?: @""];
+  [text sizeToFit];
+  NSLayoutManager *lm = [text layoutManager];
+  CGFloat needed = NSHeight([lm usedRectForTextContainer:[text textContainer]])
+      + 2 * [text textContainerInset].height;
+  if (needed < 17) needed = 17;
+  BOOL scrolls = needed > GSWK_PROMPT_MESSAGE_MAX;
+  CGFloat shown = scrolls ? GSWK_PROMPT_MESSAGE_MAX : needed;
+  [text setFrameSize:NSMakeSize(box.width, needed)];
+
+  /* From the bottom: buttons, the field, then the message. */
+  CGFloat messageY = 14 + 28 + 16 + 24 + 12;
+  _GSWKPromptPanel *panel = [[_GSWKPromptPanel alloc]
+      initWithContentRect:NSMakeRect(0, 0, width, messageY + shown + margin)
+                styleMask:NSTitledWindowMask
+                  backing:NSBackingStoreBuffered
+                    defer:YES];
+  [panel setReleasedWhenClosed:NO];
+  [panel setTitle:@"JavaScript"];
+  NSView *content = [panel contentView];
+
+  NSScrollView *scroll = [[[NSScrollView alloc]
+      initWithFrame:NSMakeRect(margin, messageY, width - 2 * margin, shown)] autorelease];
+  [scroll setBorderType:NSNoBorder];
+  [scroll setHasHorizontalScroller:NO];
+  [scroll setHasVerticalScroller:scrolls];
+  [scroll setDrawsBackground:NO];
+  [scroll setDocumentView:text];
+  [text scrollRangeToVisible:NSMakeRange(0, 0)];
+  [content addSubview:scroll];
+
+  NSTextField *field = [[[NSTextField alloc]
+      initWithFrame:NSMakeRect(margin, 58, width - 2 * margin, 24)] autorelease];
+  [field setStringValue:defaultText ?: @""];
+  [content addSubview:field];
+
+  _GSWKPromptPanelTarget *target = [[_GSWKPromptPanelTarget alloc] init];
+  NSButton *cancel = [[[NSButton alloc]
+      initWithFrame:NSMakeRect(168, 14, 84, 28)] autorelease];
+  [cancel setTitle:@"Cancel"];
+  [cancel setKeyEquivalent:@"\033"];
+  [cancel setTarget:target];
+  [cancel setAction:@selector(cancel:)];
+  [content addSubview:cancel];
+  NSButton *ok = [[[NSButton alloc]
+      initWithFrame:NSMakeRect(260, 14, 84, 28)] autorelease];
+  [ok setTitle:@"OK"];
+  [ok setKeyEquivalent:@"\r"];
+  [ok setTarget:target];
+  [ok setAction:@selector(ok:)];
+  [content addSubview:ok];
+  panel->okButton = ok;
+  panel->cancelButton = cancel;
+
+  [panel setInitialFirstResponder:field];
+  [panel center];
+  NSInteger r = [NSApp runModalForWindow:panel];
+  /* Text still in the field editor belongs to the answer. */
+  [field validateEditing];
+  NSString *answer = (r == NSAlertFirstButtonReturn)
+      ? [[[field stringValue] copy] autorelease] : nil;
+  [panel orderOut:nil];
+  [panel release];
+  [target release];
+  return answer;
+}
+
 @interface _GSWKPendingSnapshot : NSObject
 {
 @public
@@ -2212,19 +2353,10 @@ GSWKHasPainted(NSTimeInterval first, NSTimeInterval last, NSTimeInterval now)
                             completionHandler:completion];
     return;
   }
-  NSAlert *alert = [[[NSAlert alloc] init] autorelease];
-  [alert setMessageText:@"JavaScript"];
-  [alert setInformativeText:message ?: @""];
-  NSTextField *field = [[[NSTextField alloc]
-      initWithFrame:NSMakeRect(0, 0, 280, 24)] autorelease];
-  [field setStringValue:defaultText ?: @""];
-  [alert setAccessoryView:field];
-  [alert addButtonWithTitle:@"OK"];
-  [alert addButtonWithTitle:@"Cancel"];
-  NSModalResponse r = [alert runModal];
-  if (completion) {
-    completion((r == NSAlertFirstButtonReturn) ? [field stringValue] : nil);
-  }
+  /* GNUstep's NSAlert has no accessory view, so the prompt is a panel
+   * of its own: the message, a field and OK/Cancel. */
+  NSString *answer = GSWKRunPromptPanel(message, defaultText);
+  if (completion) completion(answer);
 }
 
 - (void)backend:(GSWebKitBackend *)backend
