@@ -96,6 +96,12 @@ static WKContentRuleList *gTestRules = nil;
    *                              -> a key press, posted to the panel
    *   PROMPT_LAYOUT              -> "WKDEMO_PROMPT_LAYOUT: text=<h> shown=<h>
    *                                 scroller=0|1 panel=<h>"
+   *   PROMPT_FOCUS               -> "WKDEMO_PROMPT_FOCUS: key=0|1 editing=0|1":
+   *                                 the panel is the key window; the field
+   *                                 is being edited
+   *   PROMPT_MARK <text>, PROMPT_UNMARK
+   *                              -> an input method's marked text in the
+   *                                 field, in place of its selection; its end
    *   HTML <html>                -> loadHTMLString: at about:blank
    *   RULES_CLEAR                -> remove WKDEMO_RULES' content rule list
    *   NEW_VIEW                   -> replace the web view, as Mail does for each
@@ -386,6 +392,24 @@ static WKContentRuleList *gTestRules = nil;
                                          keyCode:0]
                atStart:NO];
       post = NO;
+    } else if ([cmd isEqualToString:@"PROMPT_FOCUS"]) {
+      fprintf(stderr, "WKDEMO_PROMPT_FOCUS: key=%d editing=%d\n", [w isKeyWindow] ? 1 : 0,
+              [[w firstResponder] isKindOfClass:[NSText class]] ? 1 : 0);
+    } else if ([cmd hasPrefix:@"PROMPT_MARK "] || [cmd isEqualToString:@"PROMPT_UNMARK"]) {
+      id editor = [w firstResponder];
+      BOOL can = [editor isKindOfClass:[NSTextView class]];
+      if (can && [cmd hasPrefix:@"PROMPT_MARK "]) {
+        /* GNUstep keeps the range given as the marked one, so put the
+         * text in first and mark exactly it. */
+        NSString *t = [cmd substringFromIndex:12];
+        NSUInteger at = [editor selectedRange].location;
+        [editor insertText:t];
+        [editor setMarkedText:t selectedRange:NSMakeRange(at, [t length])];
+      } else if (can) {
+        [editor unmarkText];
+      }
+      fprintf(stderr, "WKDEMO_ACK: %s %d\n", [[[cmd componentsSeparatedByString:@" "] objectAtIndex:0] UTF8String],
+              can && [editor hasMarkedText] ? 1 : 0);
     } else if ([cmd isEqualToString:@"PROMPT_LAYOUT"]) {
       fprintf(stderr, "WKDEMO_PROMPT_LAYOUT: text=%.0f shown=%.0f scroller=%d panel=%.0f\n",
               NSHeight([message frame]), NSHeight([[scroll contentView] bounds]),

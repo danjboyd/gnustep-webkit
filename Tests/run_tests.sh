@@ -522,7 +522,7 @@ test_js_prompt() {
   }
   answer() {   # the EVAL result once the panel closes, or TIMEOUT
     local i=0
-    while [ $i -lt 50 ]; do
+    while [ $i -lt "${ASK_TRIES:-50}" ]; do
       if [ "$(count_eval_results)" -gt "$ASK_BEFORE" ]; then
         grep '^WKDEMO_EVAL_RESULT:' "$TEST_LOG" | tail -n 1 | sed 's/^WKDEMO_EVAL_RESULT: //'
         return 0
@@ -540,6 +540,8 @@ test_js_prompt() {
 
   ask "'Your name?', 'Ada'"
   assert_eq "prompt() shows its message and default text" "$(prompt_state)" "Your name?|Ada"
+  assert_eq "the panel is the key window, its field being edited" \
+    "$(prompt_query PROMPT_FOCUS WKDEMO_PROMPT_FOCUS)" "key=1 editing=1"
   send_cmd "PROMPT_OK Grace"
   assert_eq "OK returns the field's text" "$(answer)" 'string "Grace"'
 
@@ -569,6 +571,24 @@ test_js_prompt() {
   send_cmd "PROMPT_KEY BACKSPACE"; sleep 0.2
   send_cmd "PROMPT_KEY RETURN"
   assert_eq "OK with the field emptied returns an empty string, not null" "$(answer)" 'string ""'
+
+  # An input method's marked text: Return is the composition's, not the panel's.
+  ask "'Composed?', 'Ada'"
+  prompt_state >/dev/null
+  edit >/dev/null
+  mark() {
+    local before=$(grep -c "^WKDEMO_ACK: $1" "$TEST_LOG")
+    send_cmd "$*"; sleep 0.3
+    grep "^WKDEMO_ACK: $1" "$TEST_LOG" | tail -n +$((before+1)) | tail -n 1
+  }
+  assert_eq "the field takes marked text" "$(mark PROMPT_MARK é)" "WKDEMO_ACK: PROMPT_MARK 1"
+  send_cmd "PROMPT_KEY RETURN"
+  local early
+  early=$(ASK_TRIES=15 answer)
+  assert_eq "Return with marked text leaves the panel up" "$early" "TIMEOUT"
+  assert_eq "the composition ends" "$(mark PROMPT_UNMARK)" "WKDEMO_ACK: PROMPT_UNMARK 0"
+  send_cmd "PROMPT_KEY RETURN"
+  assert_eq "then Return answers with the composed text" "$(answer)" 'string "é"'
 
   # A few lines: all shown, no scroller.
   ask "'Line one\\nLine two\\nLine three', ''"

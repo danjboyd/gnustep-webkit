@@ -122,11 +122,12 @@ GSWKNow(void)
 }
 @end
 
-/* Return and Escape answer the panel even when it isn't the key
- * window (no window manager, or one that refuses focus): AppKit then
- * looks for key equivalents in another window, and the field editor
- * would take the key.  Text still being edited is kept: the caller
- * validates the field before reading it. */
+/* Return, Enter and Escape answer the panel while the field is being
+ * edited: the field editor would otherwise take Enter, and GNUstep's
+ * button key equivalents don't match it.  Text still being edited is
+ * kept: the caller validates the field before reading it.  Text an
+ * input method has marked keeps its keys: Return ends the composition,
+ * not the panel. */
 @interface _GSWKPromptPanel : NSPanel
 {
 @public
@@ -135,11 +136,25 @@ GSWKNow(void)
 }
 @end
 @implementation _GSWKPromptPanel
+- (BOOL)_composing
+{
+  id editor = [self firstResponder];
+  return [editor respondsToSelector:@selector(hasMarkedText)]
+      && [editor hasMarkedText];
+}
+/* NSApp offers keys here first: the buttons' equivalents (Return,
+ * Escape) mustn't take a key that belongs to a composition. */
+- (BOOL)performKeyEquivalent:(NSEvent *)event
+{
+  if ([self _composing]) return NO;
+  return [super performKeyEquivalent:event];
+}
 - (void)sendEvent:(NSEvent *)event
 {
   if ([event type] == NSKeyDown
       && ([event modifierFlags] & (NSCommandKeyMask | NSControlKeyMask
-                                   | NSAlternateKeyMask)) == 0) {
+                                   | NSAlternateKeyMask)) == 0
+      && ![self _composing]) {
     NSString *c = [event charactersIgnoringModifiers];
     if ([c isEqualToString:@"\r"] || [c isEqualToString:@"\003"]) {
       [okButton performClick:self];
@@ -233,6 +248,11 @@ static NSString *GSWKRunPromptPanel(NSString *message, NSString *defaultText)
 
   [panel setInitialFirstResponder:field];
   [panel center];
+  /* GNUstep's modal session makes the window key before it orders it
+   * front; for this panel the key window stayed the web view's, with or
+   * without a window manager, and real key presses never reached the
+   * panel.  Put it on screen and make it key first. */
+  [panel makeKeyAndOrderFront:nil];
   NSInteger r = [NSApp runModalForWindow:panel];
   /* Text still in the field editor belongs to the answer. */
   [field validateEditing];
