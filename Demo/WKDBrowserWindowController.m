@@ -99,6 +99,7 @@ static WKContentRuleList *gTestRules = nil;
    *   PROMPT_FOCUS               -> "WKDEMO_PROMPT_FOCUS: key=0|1 editing=0|1":
    *                                 the panel is the key window; the field
    *                                 is being edited
+   *   KEY_WINDOW                 -> "WKDEMO_KEY_WINDOW: browser|none|other"
    *   PROMPT_MARK <text>, PROMPT_UNMARK
    *                              -> an input method's marked text in the
    *                                 field, in place of its selection; its end
@@ -497,6 +498,11 @@ static WKContentRuleList *gTestRules = nil;
     fprintf(stderr, "WKDEMO_RESPONDER: %s\n",
             r == _webView ? "page" : r == _evalButton ? "before"
             : r == _statusField ? "after" : "other");
+    fflush(stderr);
+  } else if ([cmd isEqualToString:@"KEY_WINDOW"]) {
+    NSWindow *k = [NSApp keyWindow];
+    fprintf(stderr, "WKDEMO_KEY_WINDOW: %s\n",
+            k == [self window] ? "browser" : k == nil ? "none" : "other");
     fflush(stderr);
   } else if ([cmd isEqualToString:@"CLOSE"]) {
     [[self window] performClose:nil];

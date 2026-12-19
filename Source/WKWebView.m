@@ -252,6 +252,7 @@ static NSString *GSWKRunPromptPanel(NSString *message, NSString *defaultText)
    * front; for this panel the key window stayed the web view's, with or
    * without a window manager, and real key presses never reached the
    * panel.  Put it on screen and make it key first. */
+  NSWindow *previousKey = [[NSApp keyWindow] retain];
   [panel makeKeyAndOrderFront:nil];
   NSInteger r = [NSApp runModalForWindow:panel];
   /* Text still in the field editor belongs to the answer. */
@@ -259,6 +260,12 @@ static NSString *GSWKRunPromptPanel(NSString *message, NSString *defaultText)
   NSString *answer = (r == NSAlertFirstButtonReturn)
       ? [[[field stringValue] copy] autorelease] : nil;
   [panel orderOut:nil];
+  /* With no window manager nothing hands the keyboard back, and GNUstep
+   * still names the panel as the key window once it is ordered out. */
+  if (previousKey != nil && previousKey != panel && [previousKey isVisible]
+      && ([NSApp keyWindow] == panel || [NSApp keyWindow] == nil))
+    [previousKey makeKeyWindow];
+  [previousKey release];
   [panel release];
   [target release];
   return answer;

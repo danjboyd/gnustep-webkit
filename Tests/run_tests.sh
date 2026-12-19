@@ -544,6 +544,8 @@ test_js_prompt() {
     "$(prompt_query PROMPT_FOCUS WKDEMO_PROMPT_FOCUS)" "key=1 editing=1"
   send_cmd "PROMPT_OK Grace"
   assert_eq "OK returns the field's text" "$(answer)" 'string "Grace"'
+  assert_eq "the browser window has the keyboard back" \
+    "$(prompt_query KEY_WINDOW WKDEMO_KEY_WINDOW)" "browser"
 
   ask "'Again?', 'x'"
   assert_eq "asked again, it shows again" "$(prompt_state)" "Again?|x"
@@ -557,6 +559,8 @@ test_js_prompt() {
   send_cmd "PROMPT_KEY Lin"; sleep 0.2
   send_cmd "PROMPT_KEY RETURN"
   assert_eq "Return answers with the text being typed" "$(answer)" 'string "Lin"'
+  assert_eq "and after a key press too" \
+    "$(prompt_query KEY_WINDOW WKDEMO_KEY_WINDOW)" "browser"
 
   ask "'Typed, then Escape?', 'Ada'"
   prompt_state >/dev/null
