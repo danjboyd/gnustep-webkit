@@ -7,6 +7,39 @@
 #import <WebKit/WKDownloadDelegate.h>
 #import "GSWebKitInternal.h"
 
+@interface _GSWKDownloadDestination : NSObject
+@end
+@implementation _GSWKDownloadDestination
+{
+  WKWebView *_webView;
+  NSString *_filename;
+  void (^_completion)(NSURL *, BOOL);
+}
+- (instancetype)initWithWebView:(WKWebView *)webView
+                       filename:(NSString *)filename
+                     completion:(void (^)(NSURL *, BOOL))completion
+{
+  self = [super init];
+  if (self != nil) {
+    _webView = [webView retain];
+    _filename = [filename copy];
+    _completion = [completion copy];
+  }
+  return self;
+}
+- (void)present
+{
+  _completion([_webView _runSavePanelForFilename:_filename], YES);
+}
+- (void)dealloc
+{
+  [_completion release];
+  [_filename release];
+  [_webView release];
+  [super dealloc];
+}
+@end
+
 @implementation WKDownload
 {
   id <WKDownloadDelegate> _delegate;        /* not retained */
@@ -47,8 +80,16 @@
                              completion:(void (^)(NSURL *, BOOL))completion
 {
   if (_delegate == nil) {
-    /* The panel has already asked about replacing an existing file. */
-    completion([[[_webView retain] autorelease] _runSavePanelForFilename:name], YES);
+    /* WebKit delivers this from a GLib callback. Opening the save panel here
+       pumps AppKit's nested run loop while gnustep-webkit is still dispatching
+       GLib sources; occasionally GLib then resumes with a source that has
+       already been removed. Let the callback return before presenting it. */
+    _GSWKDownloadDestination *destination =
+        [[_GSWKDownloadDestination alloc] initWithWebView:_webView
+                                                filename:name
+                                              completion:completion];
+    [destination performSelector:@selector(present) withObject:nil afterDelay:0];
+    [destination release];
     return;
   }
   [_delegate download:self
