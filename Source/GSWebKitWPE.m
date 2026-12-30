@@ -1396,20 +1396,15 @@ static guint GSWPE_CharOffset(NSString *s, NSUInteger utf16)
 static BOOL GSWebKitGLibPumpDraining;
 static BOOL GSWebKitActiveThemePumpsGLib(void);
 static NSTimer *GSWebKitGLibPumpTimer;
-static BOOL GSWebKitGLibPumpDelegated;
 
 @implementation _GSWebKitGLibPump
 - (void)drain:(NSTimer *)timer
 {
   (void)timer;
   if (GSWebKitActiveThemePumpsGLib()) {
-    /* The pump may have started before -GSTheme was selected, for example
-     * from a website-data-store operation. Adwaita has installed its own
-     * NSRunLoop GLib source by the first timer tick; hand this context to it
-     * before either integration dispatches it. */
-    GSWebKitGLibPumpDelegated = YES;
-    [timer invalidate];
-    if (GSWebKitGLibPumpTimer == timer) GSWebKitGLibPumpTimer = nil;
+    /* Adwaita's GnomeThemeGLibRunLoopSource pumps this context. Keep this
+       timer: its second job below updates every web view's visibility. */
+    GSWKUpdateAllViewActivity();
     return;
   }
   /* A GLib callback may present an AppKit modal panel. GNUstep pumps its
@@ -1441,6 +1436,7 @@ GSWebKitActiveThemePumpsGLib(void)
   if (cls == nil || ![cls respondsToSelector:@selector(theme)]) return NO;
   id theme = [cls performSelector:@selector(theme)];
   if (theme == nil) return NO;
+  if (NSClassFromString(@"GnomeThemeGLibRunLoopSource") == nil) return NO;
   Class gnome = NSClassFromString(@"GnomeTheme");
   if (gnome != nil && [theme isKindOfClass:gnome]) return YES;
   return [[NSStringFromClass([theme class]) lowercaseString] hasPrefix:@"gnometheme"];
@@ -1450,15 +1446,6 @@ static void
 GSWebKitStartGLibPumpOnMainThread(void)
 {
   if (GSWebKitGLibPumpTimer != nil) return;
-  if (GSWebKitActiveThemePumpsGLib()) {
-    /* Adwaita owns GnomeThemeGLibRunLoopSource, which pumps the default GLib
-     * context through g_main_context_prepare/check/dispatch. Starting a
-     * second pump lets Adwaita dispatch recursively through WPE callbacks and
-     * can resume the outer g_main_dispatch after its pending entry was nulled. */
-    GSWebKitGLibPumpDelegated = YES;
-    return;
-  }
-  GSWebKitGLibPumpDelegated = NO;
   _GSWebKitGLibPump *pump = [[_GSWebKitGLibPump alloc] init];  /* lives forever */
   GSWebKitGLibPumpTimer = [[NSTimer timerWithTimeInterval:1.0 / 60.0
                                                    target:pump
@@ -1490,8 +1477,7 @@ GSWebKitEnsureGLibPump(void)
 BOOL
 GSWebKitGLibPumpIsRunning(void)
 {
-  return GSWebKitGLibPumpDelegated ||
-      (GSWebKitGLibPumpTimer != nil && [GSWebKitGLibPumpTimer isValid]);
+  return GSWebKitGLibPumpTimer != nil && [GSWebKitGLibPumpTimer isValid];
 }
 
 

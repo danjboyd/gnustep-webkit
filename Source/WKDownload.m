@@ -11,17 +11,17 @@
 @end
 @implementation _GSWKDownloadDestination
 {
-  WKWebView *_webView;
+  WKDownload *_download;
   NSString *_filename;
   void (^_completion)(NSURL *, BOOL);
 }
-- (instancetype)initWithWebView:(WKWebView *)webView
+- (instancetype)initWithDownload:(WKDownload *)download
                        filename:(NSString *)filename
                      completion:(void (^)(NSURL *, BOOL))completion
 {
   self = [super init];
   if (self != nil) {
-    _webView = [webView retain];
+    _download = [download retain];
     _filename = [filename copy];
     _completion = [completion copy];
   }
@@ -29,13 +29,17 @@
 }
 - (void)present
 {
-  _completion([_webView _runSavePanelForFilename:_filename], YES);
+  if (![_download _engineHandleActive] || [_download webView] == nil) {
+    _completion(nil, NO);
+    return;
+  }
+  _completion([[_download webView] _runSavePanelForFilename:_filename], YES);
 }
 - (void)dealloc
 {
   [_completion release];
   [_filename release];
-  [_webView release];
+  [_download release];
   [super dealloc];
 }
 @end
@@ -69,6 +73,7 @@
   return self;
 }
 
+ 
 - (void)_setProgressCompletedUnitCount:(int64_t)bytes total:(int64_t)total
 {
   [_progress setTotalUnitCount:total];
@@ -85,7 +90,7 @@
        GLib sources; occasionally GLib then resumes with a source that has
        already been removed. Let the callback return before presenting it. */
     _GSWKDownloadDestination *destination =
-        [[_GSWKDownloadDestination alloc] initWithWebView:_webView
+        [[_GSWKDownloadDestination alloc] initWithDownload:self
                                                 filename:name
                                               completion:completion];
     [destination performSelector:@selector(present) withObject:nil afterDelay:0];
@@ -98,6 +103,11 @@
                    completionHandler:^(NSURL *destination) {
     completion(destination, NO);
   }];
+}
+
+- (BOOL)_engineHandleActive
+{
+  return _engineHandle != nil;
 }
 
 - (void)_didFinish
