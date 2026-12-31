@@ -7,6 +7,43 @@
 #import <WebKit/WKDownloadDelegate.h>
 #import "GSWebKitInternal.h"
 
+@interface _GSWKDownloadDestination : NSObject
+@end
+@implementation _GSWKDownloadDestination
+{
+  WKDownload *_download;
+  NSString *_filename;
+  void (^_completion)(NSURL *, BOOL);
+}
+- (instancetype)initWithDownload:(WKDownload *)download
+                       filename:(NSString *)filename
+                     completion:(void (^)(NSURL *, BOOL))completion
+{
+  self = [super init];
+  if (self != nil) {
+    _download = [download retain];
+    _filename = [filename copy];
+    _completion = [completion copy];
+  }
+  return self;
+}
+- (void)present
+{
+  if (![_download _engineHandleActive] || [_download webView] == nil) {
+    _completion(nil, NO);
+    return;
+  }
+  _completion([[_download webView] _runSavePanelForFilename:_filename], YES);
+}
+- (void)dealloc
+{
+  [_completion release];
+  [_filename release];
+  [_download release];
+  [super dealloc];
+}
+@end
+
 @implementation WKDownload
 {
   id <WKDownloadDelegate> _delegate;        /* not retained */
@@ -36,6 +73,7 @@
   return self;
 }
 
+ 
 - (void)_setProgressCompletedUnitCount:(int64_t)bytes total:(int64_t)total
 {
   [_progress setTotalUnitCount:total];
@@ -47,8 +85,16 @@
                              completion:(void (^)(NSURL *, BOOL))completion
 {
   if (_delegate == nil) {
-    /* The panel has already asked about replacing an existing file. */
-    completion([[[_webView retain] autorelease] _runSavePanelForFilename:name], YES);
+    /* WebKit delivers this from a GLib callback. Opening the save panel here
+       pumps AppKit's nested run loop while gnustep-webkit is still dispatching
+       GLib sources; occasionally GLib then resumes with a source that has
+       already been removed. Let the callback return before presenting it. */
+    _GSWKDownloadDestination *destination =
+        [[_GSWKDownloadDestination alloc] initWithDownload:self
+                                                filename:name
+                                              completion:completion];
+    [destination performSelector:@selector(present) withObject:nil afterDelay:0];
+    [destination release];
     return;
   }
   [_delegate download:self
@@ -57,6 +103,11 @@
                    completionHandler:^(NSURL *destination) {
     completion(destination, NO);
   }];
+}
+
+- (BOOL)_engineHandleActive
+{
+  return _engineHandle != nil;
 }
 
 - (void)_didFinish

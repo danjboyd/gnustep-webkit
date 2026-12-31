@@ -1393,14 +1393,35 @@ static guint GSWPE_CharOffset(NSString *s, NSUInteger utf16)
 @interface _GSWebKitGLibPump : NSObject
 @end
 
+static BOOL GSWebKitGLibPumpDraining;
+static BOOL GSWebKitActiveThemePumpsGLib(void);
+static NSTimer *GSWebKitGLibPumpTimer;
+
 @implementation _GSWebKitGLibPump
 - (void)drain:(NSTimer *)timer
 {
   (void)timer;
-  GMainContext *ctx = g_main_context_default();
-  /* Settle cascades (one source's dispatch readies another) before the
-   * run loop gets control back. */
-  while (g_main_context_iteration(ctx, FALSE)) {
+  if (GSWebKitActiveThemePumpsGLib()) {
+    /* Adwaita's GnomeThemeGLibRunLoopSource pumps this context. Keep this
+       timer: its second job below updates every web view's visibility. */
+    GSWKUpdateAllViewActivity();
+    return;
+  }
+  /* A GLib callback may present an AppKit modal panel. GNUstep pumps its
+   * timers in that panel's nested run loop, which can call this method again
+   * while the outer g_main_context_iteration still owns its dispatch source.
+   * Re-entering GLib with that source state sometimes reaches g_main_dispatch
+   * with no source and aborts. Let the outer drain settle first. */
+  if (GSWebKitGLibPumpDraining) return;
+  GSWebKitGLibPumpDraining = YES;
+  @try {
+    GMainContext *ctx = g_main_context_default();
+    /* Settle cascades (one source's dispatch readies another) before the
+     * run loop gets control back. */
+    while (g_main_context_iteration(ctx, FALSE)) {
+    }
+  } @finally {
+    GSWebKitGLibPumpDraining = NO;
   }
   /* GNUstep doesn't say when a window is ordered in or out, nor when an
    * ancestor view is hidden, so the views look for themselves. */
@@ -1408,7 +1429,18 @@ static guint GSWPE_CharOffset(NSString *s, NSUInteger utf16)
 }
 @end
 
-static NSTimer *GSWebKitGLibPumpTimer = nil;
+static BOOL
+GSWebKitActiveThemePumpsGLib(void)
+{
+  Class cls = NSClassFromString(@"GSTheme");
+  if (cls == nil || ![cls respondsToSelector:@selector(theme)]) return NO;
+  id theme = [cls performSelector:@selector(theme)];
+  if (theme == nil) return NO;
+  if (NSClassFromString(@"GnomeThemeGLibRunLoopSource") == nil) return NO;
+  Class gnome = NSClassFromString(@"GnomeTheme");
+  if (gnome != nil && [theme isKindOfClass:gnome]) return YES;
+  return [[NSStringFromClass([theme class]) lowercaseString] hasPrefix:@"gnometheme"];
+}
 
 static void
 GSWebKitStartGLibPumpOnMainThread(void)

@@ -91,6 +91,7 @@
 - (void)_setProgressCompletedUnitCount:(int64_t)bytes total:(int64_t)total;
 - (void)_didFinish;
 - (void)_didFailWithError:(NSError *)error;
+- (BOOL)_engineHandleActive;
 /* Nothing more will be heard from the engine. */
 - (void)_detach;
 @end
