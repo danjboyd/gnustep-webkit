@@ -21,9 +21,11 @@ Apple's `WKWebView` API, for GNUstep apps, rendered by WPE WebKit. Code written 
 4. **Delegate callbacks are synchronous and ordered**, as on Apple. Events tied to a GLib signal (navigation start, commit, finish and fail; policy decisions) reach the delegate inside that signal.
    - Delivery is deferred to the run loop only where running app code inside the GLib dispatch is unsafe. Examples are a modal panel during a download, or a process-termination notice.
    - A deferred delivery checks teardown and identity before it runs.
-5. **Lifetime.** The library uses manual retain/release, and an app may release the view from inside any callback. New and changed code must:
-   - retain `self`, the backend and any object it hands to the app, if it uses them after app code returns;
-   - give the app back-pointers that are cleared at teardown.
+5. **Lifetimes.** The library uses manual retain/release, and an app may release the view from inside any callback.
+   - Code that may run app code (a delegate call, a completion handler, a script message) must keep alive everything it uses after that call returns: itself, its backend and any object it handed over.
+   - Back-pointers given to the app never retain the view, and read as nil once the view has gone. Where the toolchain supports zeroing weak references (clang `-fobjc-weak` on libobjc2), they are `__weak`. Otherwise the view clears them as it goes.
+   - Delegates are never retained. Only in builds with zeroing weak references do they become nil by themselves: elsewhere, apps must clear them before freeing them.
+   - `configure` chooses one mode per build, and the library and tests must agree on it.
 6. **The sandbox stays on.**
    - WebKit's web process runs in its bubblewrap sandbox.
    - Tests and docs never set `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`.
