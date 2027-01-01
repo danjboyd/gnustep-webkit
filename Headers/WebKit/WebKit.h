@@ -28,6 +28,7 @@
 #import <WebKit/WKDownload.h>
 #import <WebKit/WKDownloadDelegate.h>
 #import <WebKit/WKFindConfiguration.h>
+#import <WebKit/WKWindowFeatures.h>
 #import <WebKit/WKHTTPCookieStore.h>
 #import <WebKit/WKSnapshotConfiguration.h>
 #import <WebKit/WKURLSchemeHandler.h>

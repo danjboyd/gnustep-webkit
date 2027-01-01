@@ -27,6 +27,7 @@ WebKit_HEADER_FILES = \
 	WKDownload.h \
 	WKDownloadDelegate.h \
 	WKFindConfiguration.h \
+	WKWindowFeatures.h \
 	WKHTTPCookieStore.h \
 	WKSnapshotConfiguration.h \
 	WKURLSchemeHandler.h \
@@ -56,6 +57,7 @@ WebKit_OBJC_FILES = \
 	WKContentWorld.m \
 	WKDownload.m \
 	WKFindConfiguration.m \
+	WKWindowFeatures.m \
 	WKHTTPCookieStore.m \
 	WKSnapshotConfiguration.m \
 	WKURLSchemeTask.m \
