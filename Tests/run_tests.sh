@@ -494,6 +494,133 @@ test_js_exception() {
   teardown_demo
 }
 
+test_js_prompt() {
+  echo "[test_js_prompt]"
+  # The demo's UI delegate has no text-input panel, so prompt() uses
+  # WKWebView's own.  Answers come back JSON-encoded, so an empty
+  # string ("") and null differ.
+  setup_demo jsprompt || return
+  send_cmd "GOTO $TEST_DATA_URL"
+  wait_for "WKDEMO_LOADED:" 15 || { teardown_demo; FAIL=$((FAIL+1)); return; }
+  sleep 0.3
+  prompt_query() {   # prompt_query CMD PREFIX: the panel's answer to CMD, once it's up
+    local n=0 before out=""
+    while [ $n -lt 30 ]; do
+      before=$(grep -c "^$2:" "$TEST_LOG")
+      send_cmd "$1"
+      sleep 0.2
+      out=$(grep "^$2:" "$TEST_LOG" | tail -n +$((before+1)) | tail -n 1)
+      case "$out" in ""|*" none") ;; *) break;; esac
+      n=$((n+1))
+    done
+    echo "${out#$2: }"
+  }
+  prompt_state() { prompt_query PROMPT WKDEMO_PROMPT; }
+  ask() {   # ask JS-ARGS: start prompt(JS-ARGS); its answer comes later
+    ASK_BEFORE=$(count_eval_results)
+    send_cmd "EVAL JSON.stringify(prompt($*))"
+  }
+  answer() {   # the EVAL result once the panel closes, or TIMEOUT
+    local i=0
+    while [ $i -lt "${ASK_TRIES:-50}" ]; do
+      if [ "$(count_eval_results)" -gt "$ASK_BEFORE" ]; then
+        grep '^WKDEMO_EVAL_RESULT:' "$TEST_LOG" | tail -n 1 | sed 's/^WKDEMO_EVAL_RESULT: //'
+        return 0
+      fi
+      sleep 0.1; i=$((i+1))
+    done
+    echo "TIMEOUT"
+  }
+  edit() {
+    local before=$(grep -c '^WKDEMO_ACK: PROMPT_EDIT' "$TEST_LOG")
+    send_cmd "PROMPT_EDIT"
+    sleep 0.3
+    grep '^WKDEMO_ACK: PROMPT_EDIT' "$TEST_LOG" | tail -n +$((before+1)) | tail -n 1
+  }
+
+  ask "'Your name?', 'Ada'"
+  assert_eq "prompt() shows its message and default text" "$(prompt_state)" "Your name?|Ada"
+  assert_eq "the panel is the key window, its field being edited" \
+    "$(prompt_query PROMPT_FOCUS WKDEMO_PROMPT_FOCUS)" "key=1 editing=1"
+  send_cmd "PROMPT_OK Grace"
+  assert_eq "OK returns the field's text" "$(answer)" 'string "Grace"'
+  assert_eq "the browser window has the keyboard back" \
+    "$(prompt_query KEY_WINDOW WKDEMO_KEY_WINDOW)" "browser"
+
+  ask "'Again?', 'x'"
+  assert_eq "asked again, it shows again" "$(prompt_state)" "Again?|x"
+  send_cmd "PROMPT_CANCEL"
+  assert_eq "Cancel returns null" "$(answer)" "string null"
+
+  # Keys pressed while the field is being edited.
+  ask "'Typed?', 'Ada'"
+  prompt_state >/dev/null
+  assert_eq "the field can be edited" "$(edit)" "WKDEMO_ACK: PROMPT_EDIT 1"
+  send_cmd "PROMPT_KEY Lin"; sleep 0.2
+  send_cmd "PROMPT_KEY RETURN"
+  assert_eq "Return answers with the text being typed" "$(answer)" 'string "Lin"'
+  assert_eq "and after a key press too" \
+    "$(prompt_query KEY_WINDOW WKDEMO_KEY_WINDOW)" "browser"
+
+  ask "'Typed, then Escape?', 'Ada'"
+  prompt_state >/dev/null
+  edit >/dev/null
+  send_cmd "PROMPT_KEY zzz"; sleep 0.2
+  send_cmd "PROMPT_KEY ESCAPE"
+  assert_eq "Escape cancels, even while typing" "$(answer)" "string null"
+
+  ask "'Empty?', 'x'"
+  prompt_state >/dev/null
+  edit >/dev/null
+  send_cmd "PROMPT_KEY BACKSPACE"; sleep 0.2
+  send_cmd "PROMPT_KEY RETURN"
+  assert_eq "OK with the field emptied returns an empty string, not null" "$(answer)" 'string ""'
+
+  # An input method's marked text: Return is the composition's, not the panel's.
+  ask "'Composed?', 'Ada'"
+  prompt_state >/dev/null
+  edit >/dev/null
+  mark() {
+    local before=$(grep -c "^WKDEMO_ACK: $1" "$TEST_LOG")
+    send_cmd "$*"; sleep 0.3
+    grep "^WKDEMO_ACK: $1" "$TEST_LOG" | tail -n +$((before+1)) | tail -n 1
+  }
+  assert_eq "the field takes marked text" "$(mark PROMPT_MARK é)" "WKDEMO_ACK: PROMPT_MARK 1"
+  send_cmd "PROMPT_KEY RETURN"
+  local early
+  early=$(ASK_TRIES=15 answer)
+  assert_eq "Return with marked text leaves the panel up" "$early" "TIMEOUT"
+  assert_eq "the composition ends" "$(mark PROMPT_UNMARK)" "WKDEMO_ACK: PROMPT_UNMARK 0"
+  send_cmd "PROMPT_KEY RETURN"
+  assert_eq "then Return answers with the composed text" "$(answer)" 'string "é"'
+
+  # A few lines: all shown, no scroller.
+  ask "'Line one\\nLine two\\nLine three', ''"
+  assert_eq "a multi-line question keeps every line" "$(prompt_state)" 'Line one\nLine two\nLine three|'
+  local lay text shown scroller panel
+  lay=$(prompt_query PROMPT_LAYOUT WKDEMO_PROMPT_LAYOUT)
+  read text shown scroller panel <<<"$(echo "$lay" | sed 's/[a-z]*=//g')"
+  echo "    (panel layout: $lay)"
+  assert_eq "it fits without a scroller" "$scroller $([ "${shown:-0}" -ge "${text:-1}" ] && echo all)" "0 all"
+  send_cmd "PROMPT_CANCEL"; answer >/dev/null
+
+  # Sixty lines: the panel stays a sensible size, and the rest scrolls.
+  ask "Array.from({length: 60}, (_, i) => 'line ' + (i + 1)).join('\\n'), ''"
+  local st=$(prompt_state)
+  assert_eq "a long question keeps all of its text" "${st:0:14}...${st: -8}" 'line 1\nline 2...line 60|'
+  lay=$(prompt_query PROMPT_LAYOUT WKDEMO_PROMPT_LAYOUT)
+  read text shown scroller panel <<<"$(echo "$lay" | sed 's/[a-z]*=//g')"
+  echo "    (panel layout: $lay)"
+  assert_eq "it scrolls, in a panel of bounded height" \
+    "$scroller $([ "${text:-0}" -gt "${shown:-0}" ] && echo more) $([ "${panel:-999}" -le 400 ] && echo bounded)" \
+    "1 more bounded"
+  send_cmd "PROMPT_CANCEL"
+  assert_eq "and still answers" "$(answer)" "string null"
+
+  assert_eq "the page still works" "$(eval_js "6*7")" "number 42"
+  teardown_demo
+}
+
 # =====================================================================
 test_zoom_roundtrip() {
   echo "[test_zoom_roundtrip]"
@@ -1914,7 +2041,7 @@ fi
 # ---------- driver --------------------------------------------------
 
 TESTS="${1:-load drag_select resize_repaint paste \
-              navigation_lifecycle js_exception zoom_roundtrip \
+              navigation_lifecycle js_exception js_prompt zoom_roundtrip \
               custom_scheme back_forward navigation_policy content_javascript_off clean_exit find_in_page snapshot_config visibility permissions_denied input_method downloads views_released tab_leaves_page keyboard_reading accessibility_tree content_blocking save_panel \
               dom_event_listeners form_typing kvo_title \
               javascript_types user_script_injection script_message_bridge \

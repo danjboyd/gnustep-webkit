@@ -1249,12 +1249,13 @@ static guint GSWPE_CharOffset(NSString *s, NSUInteger utf16)
             runJavaScriptPromptWithMessage:msg
                                 defaultText:def
                                  completion:^(NSString *result) {
-          webkit_script_dialog_prompt_set_text(dialog,
-              (result != nil) ? [result UTF8String] : "");
+          /* With no text set, prompt() returns null, as for Cancel. */
+          if (result != nil) {
+            webkit_script_dialog_prompt_set_text(dialog, [result UTF8String]);
+          }
           webkit_script_dialog_unref(dialog);
         }];
       } else {
-        webkit_script_dialog_prompt_set_text(dialog, "");
         webkit_script_dialog_unref(dialog);
       }
       break;

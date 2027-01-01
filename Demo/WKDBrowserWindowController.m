@@ -87,6 +87,22 @@ static WKContentRuleList *gTestRules = nil;
    *   PANEL                      -> "WKDEMO_PANEL: <name> ok=<OK enabled>",
    *                                 or "none" with no save panel up
    *   PANEL_OK <directory>, PANEL_CANCEL
+   *   PROMPT                     -> "WKDEMO_PROMPT: <message>|<field text>",
+   *                                 or "none" with no prompt() panel up
+   *   PROMPT_OK <text>, PROMPT_CANCEL
+   *                              -> set <text> and click OK, or click Cancel
+   *   PROMPT_EDIT                -> start editing the field, text selected
+   *   PROMPT_KEY RETURN|ESCAPE|BACKSPACE|<text>
+   *                              -> a key press, posted to the panel
+   *   PROMPT_LAYOUT              -> "WKDEMO_PROMPT_LAYOUT: text=<h> shown=<h>
+   *                                 scroller=0|1 panel=<h>"
+   *   PROMPT_FOCUS               -> "WKDEMO_PROMPT_FOCUS: key=0|1 editing=0|1":
+   *                                 the panel is the key window; the field
+   *                                 is being edited
+   *   KEY_WINDOW                 -> "WKDEMO_KEY_WINDOW: browser|none|other"
+   *   PROMPT_MARK <text>, PROMPT_UNMARK
+   *                              -> an input method's marked text in the
+   *                                 field, in place of its selection; its end
    *   HTML <html>                -> loadHTMLString: at about:blank
    *   RULES_CLEAR                -> remove WKDEMO_RULES' content rule list
    *   NEW_VIEW                   -> replace the web view, as Mail does for each
@@ -322,6 +338,103 @@ static WKContentRuleList *gTestRules = nil;
       fprintf(stderr, "WKDEMO_DOWNLOAD_CANCELLED\n");
       fflush(stderr);
     }];
+  } else if ([cmd hasPrefix:@"PROMPT"]) {
+    /* WKWebView's own prompt() panel: the message (a text view in a
+     * scroll view), a field and buttons. */
+    NSWindow *w = [NSApp modalWindow];
+    NSScrollView *scroll = nil;
+    NSTextField *field = nil;
+    NSButton *ok = nil, *cancel = nil;
+    NSEnumerator *e = [[[w contentView] subviews] objectEnumerator];
+    id v;
+    while ((v = [e nextObject]) != nil) {
+      if ([v isKindOfClass:[NSButton class]]) {
+        if ([[v title] isEqualToString:@"OK"]) ok = v;
+        else if ([[v title] isEqualToString:@"Cancel"]) cancel = v;
+      } else if ([v isKindOfClass:[NSScrollView class]]) {
+        scroll = v;
+      } else if ([v isKindOfClass:[NSTextField class]] && [v isEditable]) {
+        field = v;
+      }
+    }
+    NSTextView *message = [[scroll documentView] isKindOfClass:[NSTextView class]]
+        ? [scroll documentView] : nil;
+    BOOL post = YES;
+    if (w == nil || message == nil || field == nil || ok == nil || cancel == nil) {
+      fprintf(stderr, "WKDEMO_PROMPT: none\n");
+    } else if ([cmd isEqualToString:@"PROMPT_CANCEL"]) {
+      [cancel performClick:nil];
+    } else if ([cmd hasPrefix:@"PROMPT_OK "]) {
+      [field setStringValue:[cmd substringFromIndex:10]];
+      [ok performClick:nil];
+    } else if ([cmd isEqualToString:@"PROMPT_EDIT"]) {
+      /* Start editing the field, its text selected, as a click would. */
+      [w makeFirstResponder:field];
+      [field selectText:nil];
+      fprintf(stderr, "WKDEMO_ACK: PROMPT_EDIT %d\n",
+              [[w firstResponder] isKindOfClass:[NSText class]] ? 1 : 0);
+    } else if ([cmd hasPrefix:@"PROMPT_KEY "]) {
+      /* A key press, through the event queue as a real one arrives. */
+      NSString *k = [cmd substringFromIndex:11];
+      unichar del = NSDeleteCharacter;
+      NSString *chars = [k isEqualToString:@"RETURN"] ? @"\r"
+          : [k isEqualToString:@"ESCAPE"] ? @"\033"
+          : [k isEqualToString:@"BACKSPACE"] ? [NSString stringWithCharacters:&del length:1]
+          : k;
+      [NSApp postEvent:[NSEvent keyEventWithType:NSKeyDown
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:0
+                                    windowNumber:[w windowNumber]
+                                         context:nil
+                                      characters:chars
+                     charactersIgnoringModifiers:chars
+                                       isARepeat:NO
+                                         keyCode:0]
+               atStart:NO];
+      post = NO;
+    } else if ([cmd isEqualToString:@"PROMPT_FOCUS"]) {
+      fprintf(stderr, "WKDEMO_PROMPT_FOCUS: key=%d editing=%d\n", [w isKeyWindow] ? 1 : 0,
+              [[w firstResponder] isKindOfClass:[NSText class]] ? 1 : 0);
+    } else if ([cmd hasPrefix:@"PROMPT_MARK "] || [cmd isEqualToString:@"PROMPT_UNMARK"]) {
+      id editor = [w firstResponder];
+      BOOL can = [editor isKindOfClass:[NSTextView class]];
+      if (can && [cmd hasPrefix:@"PROMPT_MARK "]) {
+        /* GNUstep keeps the range given as the marked one, so put the
+         * text in first and mark exactly it. */
+        NSString *t = [cmd substringFromIndex:12];
+        NSUInteger at = [editor selectedRange].location;
+        [editor insertText:t];
+        [editor setMarkedText:t selectedRange:NSMakeRange(at, [t length])];
+      } else if (can) {
+        [editor unmarkText];
+      }
+      fprintf(stderr, "WKDEMO_ACK: %s %d\n", [[[cmd componentsSeparatedByString:@" "] objectAtIndex:0] UTF8String],
+              can && [editor hasMarkedText] ? 1 : 0);
+    } else if ([cmd isEqualToString:@"PROMPT_LAYOUT"]) {
+      fprintf(stderr, "WKDEMO_PROMPT_LAYOUT: text=%.0f shown=%.0f scroller=%d panel=%.0f\n",
+              NSHeight([message frame]), NSHeight([[scroll contentView] bounds]),
+              [scroll hasVerticalScroller] ? 1 : 0, NSHeight([w frame]));
+    } else {
+      NSString *m = [[message string] stringByReplacingOccurrencesOfString:@"\n"
+                                                                withString:@"\\n"];
+      fprintf(stderr, "WKDEMO_PROMPT: %s|%s\n", [m UTF8String],
+              [[field stringValue] UTF8String]);
+    }
+    /* Wake the modal loop, as for PANEL below. */
+    if (post) {
+      [NSApp postEvent:[NSEvent otherEventWithType:NSApplicationDefined
+                                          location:NSZeroPoint
+                                     modifierFlags:0
+                                         timestamp:0
+                                      windowNumber:[[self window] windowNumber]
+                                           context:nil
+                                           subtype:0
+                                             data1:0
+                                             data2:0]
+               atStart:NO];
+    }
+    fflush(stderr);
   } else if ([cmd hasPrefix:@"PANEL"]) {
     NSSavePanel *panel = (NSSavePanel *)[NSApp modalWindow];
     if (![panel isKindOfClass:[NSSavePanel class]]) {
@@ -385,6 +498,11 @@ static WKContentRuleList *gTestRules = nil;
     fprintf(stderr, "WKDEMO_RESPONDER: %s\n",
             r == _webView ? "page" : r == _evalButton ? "before"
             : r == _statusField ? "after" : "other");
+    fflush(stderr);
+  } else if ([cmd isEqualToString:@"KEY_WINDOW"]) {
+    NSWindow *k = [NSApp keyWindow];
+    fprintf(stderr, "WKDEMO_KEY_WINDOW: %s\n",
+            k == [self window] ? "browser" : k == nil ? "none" : "other");
     fflush(stderr);
   } else if ([cmd isEqualToString:@"CLOSE"]) {
     [[self window] performClose:nil];
