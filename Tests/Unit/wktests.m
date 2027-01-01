@@ -917,6 +917,144 @@ static void test_WKDownload_webView(void)
 #endif
 }
 
+/* Find completions and the backend's lifetime (GSWebKitWPE.m).  The test
+ * drives an uninitialised backend: no engine, so no search ever really
+ * starts.  A test-only subclass records when the backend is freed and
+ * whether -_startNextFind ever reaches it afterwards. */
+@interface NSObject (_TestFind)
+- (void)_findFinished:(BOOL)found;
+- (void)shutdown;
+- (void)findString:(NSString *)text
+         backwards:(BOOL)backwards
+     caseSensitive:(BOOL)caseSensitive
+             wraps:(BOOL)wraps
+        completion:(void (^)(BOOL))completion;
+@end
+
+static BOOL g_fbDeallocated;
+static int  g_fbStarts;
+static BOOL g_fbStartAfterDealloc;
+static IMP  g_fbSuperDealloc, g_fbSuperStart;
+
+static void fb_dealloc(id self, SEL cmd)
+{
+  g_fbDeallocated = YES;
+  ((void (*)(id, SEL))g_fbSuperDealloc)(self, cmd);
+}
+
+static void fb_startNextFind(id self, SEL cmd)
+{
+  g_fbStarts++;
+  if (g_fbDeallocated) g_fbStartAfterDealloc = YES;
+  ((void (*)(id, SEL))g_fbSuperStart)(self, cmd);
+}
+
+static Class fb_class(void)
+{
+  static Class c = Nil;
+  if (c == Nil) {
+    Class b = NSClassFromString(@"GSWebKitWPE");
+    c = objc_allocateClassPair(b, "_TestFindBackend", 0);
+    g_fbSuperDealloc = method_getImplementation(class_getInstanceMethod(b, @selector(dealloc)));
+    g_fbSuperStart = method_getImplementation(class_getInstanceMethod(b, @selector(_startNextFind)));
+    class_addMethod(c, @selector(dealloc), (IMP)fb_dealloc,
+        method_getTypeEncoding(class_getInstanceMethod(b, @selector(dealloc))));
+    class_addMethod(c, @selector(_startNextFind), (IMP)fb_startNextFind,
+        method_getTypeEncoding(class_getInstanceMethod(b, @selector(_startNextFind))));
+    objc_registerClassPair(c);
+  }
+  g_fbDeallocated = NO;
+  g_fbStarts = 0;
+  g_fbStartAfterDealloc = NO;
+  return c;
+}
+
+/* A request as -findString:… makes one, with its completion. */
+static id fb_request(void (^completion)(BOOL))
+{
+  id r = [[[NSClassFromString(@"_GSWPEFindRequest") alloc] init] autorelease];
+  void (^b)(BOOL) = Block_copy(completion);
+  [r setValue:b forKey:@"block"];
+  Block_release(b);
+  return r;
+}
+
+static void test_find_completionLifetime(void)
+{
+  fprintf(stderr, "[find completions and the backend's lifetime]\n");
+  NSAutoreleasePool *outer = [[NSAutoreleasePool alloc] init];
+  NSMutableArray *log = [NSMutableArray array];
+
+  /* a: the app frees the backend's owner inside the completion. */
+  {
+    __block id victim = [fb_class() alloc];
+    id b = victim;
+    [b setValue:fb_request(^(BOOL found) {
+      [log addObject:[NSString stringWithFormat:@"active %d", found]];
+      [victim release];
+    }) forKey:@"_findActive"];
+    NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+    [b _findFinished:YES];
+    EXPECT(!g_fbDeallocated, "a: the backend outlives a completion that frees it");
+    [p release];
+    EXPECT([log count] == 1, "a: the completion ran exactly once");
+    EXPECT(g_fbStarts == 1 && !g_fbStartAfterDealloc,
+           "a: the next search is tried on a live backend");
+    EXPECT(g_fbDeallocated, "a: then the backend goes, when the handler's pool drains");
+  }
+
+  /* b: searches waiting behind it each get one NO, in order, at teardown. */
+  {
+    [log removeAllObjects];
+    __block id victim = [fb_class() alloc];
+    id b = victim;
+    NSMutableArray *queue = [NSMutableArray arrayWithObjects:
+        fb_request(^(BOOL found) { [log addObject:[NSString stringWithFormat:@"q1 %d", found]]; }),
+        fb_request(^(BOOL found) { [log addObject:[NSString stringWithFormat:@"q2 %d", found]]; }),
+        nil];
+    [b setValue:queue forKey:@"_findQueue"];
+    [b setValue:fb_request(^(BOOL found) {
+      [log addObject:[NSString stringWithFormat:@"active %d", found]];
+      [victim release];
+    }) forKey:@"_findActive"];
+    NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+    [b _findFinished:YES];
+    [p release];
+    EXPECT(([log isEqual:[NSArray arrayWithObjects:@"active 1", @"q1 0", @"q2 0", nil]]),
+           "b: each waiting search answers NO once, in order, after the active one");
+    EXPECT(g_fbStarts == 1 && !g_fbStartAfterDealloc, "b: the next search is tried on a live backend");
+    EXPECT(g_fbDeallocated, "b: then the backend goes");
+  }
+
+  /* c: a search asked for inside a completion, after teardown, answers NO
+   * at once and starts nothing; the completion still runs once. */
+  {
+    [log removeAllObjects];
+    __block id b = [fb_class() alloc];   /* __block: the completion mustn't retain it */
+    [b setValue:fb_request(^(BOOL found) {
+      [log addObject:[NSString stringWithFormat:@"active %d", found]];
+      [b shutdown];
+      [b findString:@"again" backwards:NO caseSensitive:NO wraps:YES
+         completion:^(BOOL again) {
+        [log addObject:[NSString stringWithFormat:@"again %d", again]];
+      }];
+    }) forKey:@"_findActive"];
+    NSUInteger before = [b retainCount];
+    NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+    [b _findFinished:YES];
+    [p release];
+    EXPECT(([log isEqual:[NSArray arrayWithObjects:@"active 1", @"again 0", nil]]),
+           "c: a search asked for after teardown answers NO at once, exactly once");
+    EXPECT([b valueForKey:@"_findActive"] == nil, "c: nothing is left running");
+    EXPECT([b retainCount] == before && !g_fbDeallocated,
+           "c: the backend's retain count is back where it was");
+    [b release];
+    EXPECT(g_fbDeallocated, "c: and it goes when its owner lets go");
+  }
+
+  [outer release];
+}
+
 static void download_start(WKWebView *v, NSString *url)
 {
   NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
@@ -1659,6 +1797,7 @@ int main(int argc, const char *argv[])
   test_WKWebView_weakDelegates();
   test_webView_backPointers();
   test_WKDownload_webView();
+  test_find_completionLifetime();
 
   fprintf(stderr, "\n==== %d passed, %d failed ====\n", g_pass, g_fail);
   [pool release];
