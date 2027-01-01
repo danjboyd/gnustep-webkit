@@ -25,10 +25,34 @@ make                         # builds Source/libWebKit.so + Demo/WebKitDemo.app
 
 - `--prefix=DIR`   install prefix (default `/usr/GNUstep`)
 - `--enable-debug` adds `-g -O0 -DGS_WEBKIT_DEBUG=1`
+- `--with-zeroing-weak=auto|yes|no` chooses how weak properties
+  (`navigationDelegate`, `UIDelegate`, `WKScriptMessage.webView`, …)
+  are stored. `yes` uses clang's `-fobjc-weak` on libobjc2, so they
+  become `nil` when their object goes, as on macOS. `no` uses a
+  portable fallback: they never retain, and the web views in messages
+  and frame infos become `nil`, but a delegate does not, so clear your
+  delegates before freeing them. `auto` (the default) tests the
+  toolchain and picks `yes` where it works.
+- `--host=TRIPLE` when cross-compiling; then pass
+  `--with-zeroing-weak=yes` or `no`, since nothing can be tested.
 
-A plain `make` works without running `./configure` first; the
-makefile falls back to inline `pkg-config` probes that work on most
-Debian/Ubuntu installs.
+A plain `make` works without running `./configure` first: if there is
+no `config.make`, it runs `./configure` once, with any options you put
+in `GS_WEBKIT_CONFIGURE_FLAGS`:
+
+```sh
+GS_WEBKIT_CONFIGURE_FLAGS=--with-zeroing-weak=no make
+```
+
+An existing `config.make` is never replaced. One written before
+`--with-zeroing-weak` existed stops the build until you run
+`./configure` again (with the options you used before); `make clean`
+still works meanwhile.
+
+**Changing the mode needs a clean build.** Objects built one way can't
+be mixed with the other, so after re-running `./configure` with a
+different `--with-zeroing-weak`, run `make clean` first; otherwise
+`make` stops and says so.
 
 ## Running the demo
 

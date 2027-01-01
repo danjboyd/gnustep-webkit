@@ -12,6 +12,10 @@ endif
 wktests_TOOL_LIBS       += -lWebKit -lgnustep-gui -lgnustep-base $(shell pkg-config --libs wpe-webkit-2.0 2>/dev/null)
 ADDITIONAL_OBJC_LIBS    += -ldispatch
 ADDITIONAL_OBJCFLAGS    += -fblocks
+# The same weak-reference mode as the library (see configure).
+GSWK_TOP := ../..
+include $(GSWK_TOP)/build-aux/config.mk
+ADDITIONAL_OBJCFLAGS    += $(GS_WEBKIT_WEAK_OBJCFLAGS)
 
 include $(GNUSTEP_MAKEFILES)/tool.make
 

@@ -885,6 +885,10 @@ static void gswk_im_context_init(GSWKIMContext *im)
 {
   _GSWPEFindRequest *req = _findActive;
   if (req == nil) return;   /* an answer nobody is waiting for */
+  /* The completion may free the view, and the view frees us: stay until
+   * the signal handler's pool drains, so -_startNextFind below finds us
+   * shut down (no view) rather than freed. */
+  [[self retain] autorelease];
   _findActive = nil;
   if (req->block) req->block(found);
   [req release];

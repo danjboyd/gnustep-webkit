@@ -47,7 +47,38 @@
                              port:(NSInteger)port;
 @end
 
+/* Ivars behind a public "weak" property.  configure picks one mode for
+ * the library and its tests (GSWK_ZEROING_WEAK):
+ *   1  __weak ivars (-fobjc-weak, libobjc2): nil once the object goes;
+ *   0  non-retaining ivars; WKScriptMessage and WKFrameInfo reach their
+ *      view through a reference the view clears as it goes. */
+#ifndef GSWK_ZEROING_WEAK
+#  error "GSWK_ZEROING_WEAK is not set: run ./configure"
+#endif
+#if GSWK_ZEROING_WEAK
+#  if !defined(__has_feature) || !__has_feature(objc_arc_weak)
+#    error "GSWK_ZEROING_WEAK=1 needs -fobjc-weak (see configure)"
+#  endif
+#  define GSWK_WEAK __weak
+#else
+#  define GSWK_WEAK
+#endif
+
 @class WKWebView;
+
+#if !GSWK_ZEROING_WEAK
+/* Fallback mode: a non-owning reference to a web view, shared by the
+ * objects that hand it to the app (WKScriptMessage, WKFrameInfo).  The
+ * view clears it as it goes, so they then report nil rather than a freed
+ * view. */
+@interface _GSWKWebViewRef : NSObject
+{
+@public
+  WKWebView *view;   /* not retained */
+}
++ (_GSWKWebViewRef *)refForWebView:(WKWebView *)webView;
+@end
+#endif
 
 @interface WKFrameInfo ()
 - (instancetype)_initWithMainFrame:(BOOL)mainFrame

@@ -1924,13 +1924,18 @@ TESTS="${1:-load drag_select resize_repaint paste \
 start_xvfb
 
 for t in $TESTS; do
-  CHECKED=$((PASS+FAIL))
+  CHECKED=$((PASS+FAIL)); FAILED=$FAIL
   test_$t
   # Otherwise a demo that can't start would pass every test.
   if [ $((PASS+FAIL)) -eq $CHECKED ]; then
     echo "  FAIL: test_$t checked nothing"
     FAIL=$((FAIL+1))
   fi
+  # One result line per test, for run_isolated.sh's list check.
+  # pass needs at least one check and no new failure.
+  N=$((PASS+FAIL-CHECKED))
+  if [ $N -gt 0 ] && [ $FAIL -eq $FAILED ]; then R=pass; else R=fail; fi
+  echo "RESULT test_$t: $R ($N checks)"
 done
 
 echo

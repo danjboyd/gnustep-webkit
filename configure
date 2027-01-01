@@ -12,6 +12,8 @@ set -eu
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PREFIX="/usr/GNUstep"
 ENABLE_DEBUG=0
+ZEROING_WEAK=auto
+HOST=""
 EXTRA_OBJCFLAGS=""
 
 usage() {
@@ -20,6 +22,13 @@ Usage: ./configure [options]
 
   --prefix=DIR        Install prefix (default: /usr/GNUstep)
   --enable-debug      Build with -g -O0 -DGS_WEBKIT_DEBUG=1
+  --with-zeroing-weak=auto|yes|no
+                      Weak properties that become nil when their object
+                      goes (clang -fobjc-weak on libobjc2).  auto (the
+                      default) probes the toolchain; yes requires it; no
+                      uses the portable fallback.  Required when
+                      cross-compiling.
+  --host=TRIPLE       Cross-compiling for TRIPLE (no probes are run)
   --help              This message
 
 The script probes pkg-config for required and optional dependencies
@@ -31,6 +40,10 @@ for arg in "$@"; do
   case "$arg" in
     --prefix=*)         PREFIX="${arg#*=}";;
     --enable-debug)     ENABLE_DEBUG=1;;
+    --with-zeroing-weak=auto|--with-zeroing-weak=yes|--with-zeroing-weak=no)
+                        ZEROING_WEAK="${arg#*=}";;
+    --with-zeroing-weak=*) echo "--with-zeroing-weak takes auto, yes or no" >&2; exit 1;;
+    --host=*)           HOST="${arg#*=}";;
     --help|-h)          usage; exit 0;;
     *) echo "Unknown option: $arg" >&2; usage; exit 1;;
   esac
@@ -112,10 +125,125 @@ probe_optional "xkbcommon (keyboard plumbing)" XKB GS_WEBKIT_HAVE_XKB xkbcommon 
 # Optional: EGL (v2 path; SHM works without it).
 probe_optional "EGL (future EGL renderer)" EGL GS_WEBKIT_HAVE_EGL egl || true
 
+# Zeroing weak references under manual retain/release: clang's
+# -fobjc-weak with a runtime that has objc_storeWeak (libobjc2).  The
+# library and its tests use one mode, written to config.make:
+#   native    __weak ivars; weak properties become nil when the object goes
+#   fallback  non-retaining ivars; the web view clears its own references
+# Probe outcomes are kept apart: a toolchain shown not to support it gets
+# the fallback; a missing prerequisite or a probe that fails unexpectedly
+# stops configure.
+WEAK_MODE=""
+WEAK_OBJCFLAGS=""
+weak_fail() { echo "configure: zeroing weak references: $*" >&2; exit 1; }
+
+# probe_weak: 0 supported, 2 shown unsupported; exits on anything else.
+probe_weak() {
+  command -v gnustep-config >/dev/null 2>&1 \
+    || weak_fail "gnustep-config not found (source GNUstep.sh first, or pass --with-zeroing-weak=no)"
+  local cc dir objcflags libs rc
+  cc="$(gnustep-config --variable=CC 2>/dev/null)"; [ -n "$cc" ] || cc="${CC:-cc}"
+  command -v "${cc%% *}" >/dev/null 2>&1 || weak_fail "compiler '$cc' not found"
+  objcflags="$(gnustep-config --objc-flags)" || weak_fail "gnustep-config --objc-flags failed"
+  libs="$(gnustep-config --base-libs)" || weak_fail "gnustep-config --base-libs failed"
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/gswk-weak.XXXXXX")" || weak_fail "cannot make a scratch directory"
+  # 1. Control: plain Objective-C must build and run, or the probe proves nothing.
+  cat > "$dir/control.m" <<'PROBE'
+#import <Foundation/Foundation.h>
+int main(void) { NSAutoreleasePool *p = [NSAutoreleasePool new]; [p release]; return 0; }
+PROBE
+  # shellcheck disable=SC2086
+  if ! $cc $objcflags "$dir/control.m" -o "$dir/control" $libs >"$dir/log" 2>&1 \
+     || ! "$dir/control" >>"$dir/log" 2>&1; then
+    cat "$dir/log" >&2; rm -rf "$dir"
+    weak_fail "the toolchain can't build and run a plain Objective-C program; fix that first"
+  fi
+  # 2. Does the compiler accept __weak under manual retain/release?
+  cat > "$dir/w.m" <<'PROBE'
+#import <Foundation/Foundation.h>
+#if !defined(__has_feature) || !__has_feature(objc_arc_weak)
+#error GSWK_NO_ZEROING_WEAK
+#endif
+@interface H : NSObject { __weak id _d; }
+- (void)setD:(id)d; - (id)d;
+@end
+@implementation H
+- (void)setD:(id)d { _d = d; }
+- (id)d { return _d; }
+@end
+int main(void)
+{
+  NSAutoreleasePool *p = [NSAutoreleasePool new];
+  H *h = [H new];
+  NSObject *o = [NSObject new];
+  int same, gone;
+  [h setD:o];
+  { NSAutoreleasePool *q = [NSAutoreleasePool new]; same = ([h d] == o); [q release]; }
+  [o release];
+  { NSAutoreleasePool *q = [NSAutoreleasePool new]; gone = ([h d] == nil); [q release]; }
+  [h release];
+  [p release];
+  return !same ? 3 : (gone ? 0 : 2);
+}
+PROBE
+  # shellcheck disable=SC2086
+  if ! $cc $objcflags -fobjc-weak -c "$dir/w.m" -o "$dir/w.o" >"$dir/log" 2>&1; then
+    if grep -q 'GSWK_NO_ZEROING_WEAK\|unknown argument.*fobjc-weak\|unrecognized.*fobjc-weak\|cannot create __weak reference' "$dir/log"; then
+      rm -rf "$dir"; return 2          # shown unsupported by this compiler
+    fi
+    cat "$dir/log" >&2; rm -rf "$dir"
+    weak_fail "the probe failed to compile for an unexpected reason (above)"
+  fi
+  # 3. Link and run against the real runtime.
+  # shellcheck disable=SC2086
+  if ! $cc $objcflags -fobjc-weak "$dir/w.o" -o "$dir/w" $libs >"$dir/log" 2>&1; then
+    if grep -q 'objc_storeWeak\|objc_loadWeak\|objc_initWeak\|objc_destroyWeak' "$dir/log"; then
+      rm -rf "$dir"; return 2          # the runtime has no weak functions
+    fi
+    cat "$dir/log" >&2; rm -rf "$dir"
+    weak_fail "the probe failed to link for an unexpected reason (above)"
+  fi
+  rc=0; "$dir/w" >"$dir/log" 2>&1 || rc=$?
+  case $rc in
+    0) rm -rf "$dir"; return 0;;
+    2) rm -rf "$dir"; return 2;;     # runs, but the reference doesn't become nil
+    *) cat "$dir/log" >&2; rm -rf "$dir"
+       weak_fail "the probe exited $rc unexpectedly (3 = a weak read lost a live object)";;
+  esac
+}
+
+if [ -n "$HOST" ] && [ "$ZEROING_WEAK" = auto ]; then
+  weak_fail "cross-compiling for $HOST: probes can't run; pass --with-zeroing-weak=yes or no"
+fi
+case "$ZEROING_WEAK" in
+  no)   WEAK_MODE=fallback; say "zeroing weak references: NO (--with-zeroing-weak=no)";;
+  yes)
+    if [ -n "$HOST" ]; then
+      WEAK_MODE=native; say "zeroing weak references: YES (--with-zeroing-weak=yes, not probed: cross-compiling)"
+    elif probe_weak; then
+      WEAK_MODE=native; say "zeroing weak references: YES (-fobjc-weak, probed)"
+    else
+      weak_fail "--with-zeroing-weak=yes, but this toolchain doesn't support them"
+    fi;;
+  auto)
+    if probe_weak; then
+      WEAK_MODE=native; say "zeroing weak references: YES (-fobjc-weak, probed)"
+    else
+      WEAK_MODE=fallback; say "zeroing weak references: NO (this toolchain doesn't support them; fallback)"
+    fi;;
+esac
+if [ "$WEAK_MODE" = native ]; then
+  WEAK_OBJCFLAGS="-fobjc-weak -DGSWK_ZEROING_WEAK=1"
+else
+  WEAK_OBJCFLAGS="-DGSWK_ZEROING_WEAK=0"
+fi
+
 echo ""
 echo "=== Writing config.make ==="
 
-cat > "$SCRIPT_DIR/config.make" <<EOF
+tmp_config="$SCRIPT_DIR/config.make.tmp.$$"
+trap 'rm -f "$tmp_config"' EXIT
+cat > "$tmp_config" <<EOF
 # Auto-generated by configure.  Do not edit by hand; re-run
 # ./configure to regenerate.
 
@@ -135,11 +263,17 @@ GS_WEBKIT_XKB_LIBS      = $XKB_LIBS
 
 GS_WEBKIT_EGL_CFLAGS    = $EGL_CFLAGS
 GS_WEBKIT_EGL_LIBS      = $EGL_LIBS
+
+GS_WEBKIT_WEAK_MODE      = $WEAK_MODE
+GS_WEBKIT_WEAK_OBJCFLAGS = $WEAK_OBJCFLAGS
 EOF
 
 if [ "$ENABLE_DEBUG" = "1" ]; then
-  echo "GS_WEBKIT_EXTRA_OBJCFLAGS = -g -O0 -DGS_WEBKIT_DEBUG=1" >> "$SCRIPT_DIR/config.make"
+  echo "GS_WEBKIT_EXTRA_OBJCFLAGS = -g -O0 -DGS_WEBKIT_DEBUG=1" >> "$tmp_config"
 fi
+# Whole or not at all: a make reading config.make never sees half of one.
+mv -f "$tmp_config" "$SCRIPT_DIR/config.make"
+trap - EXIT
 
 echo ""
 echo "Configuration complete.  Run \`make\` to build."

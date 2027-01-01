@@ -90,7 +90,8 @@ WebKit_LIBRARIES_DEPEND_UPON += -ldispatch
 # `./configure`; fall back to inline pkg-config probing so a plain
 # `make` from a clean checkout still works on Debian/Ubuntu.
 # ----------------------------------------------------------------------
--include ../config.make
+GSWK_TOP := ..
+include $(GSWK_TOP)/build-aux/config.mk
 
 ifeq ($(GS_WEBKIT_WPE_CFLAGS),)
   WPE_PKGS_2 := wpe-webkit-2.0 wpe-1.0 wpebackend-fdo-1.0
@@ -112,7 +113,7 @@ ifeq ($(GS_WEBKIT_WAYLAND_LIBS),)
   GS_WEBKIT_WAYLAND_LIBS := $(shell pkg-config --libs wayland-server)
 endif
 
-ADDITIONAL_OBJCFLAGS += $(GS_WEBKIT_WPE_CFLAGS) $(GS_WEBKIT_SOUP_CFLAGS) $(GS_WEBKIT_EXTRA_OBJCFLAGS)
+ADDITIONAL_OBJCFLAGS += $(GS_WEBKIT_WPE_CFLAGS) $(GS_WEBKIT_SOUP_CFLAGS) $(GS_WEBKIT_EXTRA_OBJCFLAGS) $(GS_WEBKIT_WEAK_OBJCFLAGS)
 ADDITIONAL_CFLAGS    += $(GS_WEBKIT_WPE_CFLAGS) $(GS_WEBKIT_SOUP_CFLAGS) $(GS_WEBKIT_EXTRA_OBJCFLAGS)
 WebKit_LIBRARIES_DEPEND_UPON += $(GS_WEBKIT_WPE_LIBS) $(GS_WEBKIT_WAYLAND_LIBS)
 

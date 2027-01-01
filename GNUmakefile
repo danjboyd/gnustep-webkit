@@ -17,6 +17,12 @@ endif
 
 include $(GNUSTEP_MAKEFILES)/common.make
 
+# Write config.make once, before Source, Demo and the tests are entered.
+GSWK_TOP := .
+# Nothing is compiled here, so no mode stamp.
+GSWK_NO_MODE_STAMP := yes
+include $(GSWK_TOP)/build-aux/config.mk
+
 PACKAGE_NAME = gnustep-webkit
 
 SUBPROJECTS = \
