@@ -46,9 +46,9 @@
 
 @implementation WKDownload
 {
-  id <WKDownloadDelegate> _delegate;        /* not retained */
+  GSWK_WEAK id <WKDownloadDelegate> _delegate;   /* not retained */
   NSURLRequest *_originalRequest;
-  WKWebView    *_webView;                   /* not retained; cleared by -_detach */
+  GSWK_WEAK WKWebView *_webView;   /* not retained; cleared by -_detach */
   NSProgress   *_progress;
   id <GSWebKitEngineDownload> _engineHandle;   /* nil once the engine is done */
 }

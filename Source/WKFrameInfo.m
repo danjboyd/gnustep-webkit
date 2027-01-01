@@ -17,13 +17,19 @@
   BOOL _isMainFrame;
   NSURLRequest *_request;
   WKSecurityOrigin *_securityOrigin;
-  WKWebView *_webView;   /* weak */
+#if GSWK_ZEROING_WEAK
+  __weak WKWebView *_webView;
+#else
+  _GSWKWebViewRef *_webViewRef;   /* nil once the view has gone */
+#endif
 }
 
 @synthesize mainFrame = _isMainFrame;
 @synthesize request = _request;
 @synthesize securityOrigin = _securityOrigin;
+#if GSWK_ZEROING_WEAK
 @synthesize webView = _webView;
+#endif
 
 - (instancetype)_initWithMainFrame:(BOOL)mainFrame
                            request:(NSURLRequest *)request
@@ -35,7 +41,11 @@
     _isMainFrame    = mainFrame;
     _request        = [request copy];
     _securityOrigin = [origin retain];
-    _webView        = webView;  /* weak, no retain */
+#if GSWK_ZEROING_WEAK
+    _webView        = webView;
+#else
+    _webViewRef     = [[_GSWKWebViewRef refForWebView:webView] retain];
+#endif
   }
   return self;
 }
@@ -45,7 +55,7 @@
   WKFrameInfo *c = [[[self class] allocWithZone:zone] _initWithMainFrame:_isMainFrame
                                                                   request:_request
                                                            securityOrigin:_securityOrigin
-                                                                  webView:_webView];
+                                                                  webView:[self webView]];
   return c;
 }
 
@@ -53,7 +63,17 @@
 {
   [_request release];
   [_securityOrigin release];
+#if !GSWK_ZEROING_WEAK
+  [_webViewRef release];
+#endif
   [super dealloc];
 }
+
+#if !GSWK_ZEROING_WEAK
+- (WKWebView *)webView
+{
+  return (_webViewRef != nil) ? _webViewRef->view : nil;
+}
+#endif
 
 @end

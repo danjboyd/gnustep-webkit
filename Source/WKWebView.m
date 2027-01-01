@@ -86,6 +86,19 @@ static int GSWK_TraceEvents(void)
  * would be told NO.  A category carries the adoption at load time. */
 @interface WKWebView (GSTextInputClient) <NSTextInputClient>
 @end
+#if !GSWK_ZEROING_WEAK
+@interface WKWebView (GSWKWebViewRef)
+- (_GSWKWebViewRef *)_webViewRef;
+@end
+
+@implementation _GSWKWebViewRef
++ (_GSWKWebViewRef *)refForWebView:(WKWebView *)webView
+{
+  return (webView != nil) ? [webView _webViewRef] : nil;
+}
+@end
+#endif
+
 @implementation WKWebView (GSTextInputClient)
 @end
 
@@ -156,8 +169,12 @@ GSWKUpdateAllViewActivity(void)
   WKBackForwardList        *_backForwardList;
 
   /* Delegates: weak, per Apple convention. */
-  id <WKNavigationDelegate> _navigationDelegate;
-  id <WKUIDelegate>         _UIDelegate;
+  GSWK_WEAK id <WKNavigationDelegate> _navigationDelegate;
+  GSWK_WEAK id <WKUIDelegate>         _UIDelegate;
+#if !GSWK_ZEROING_WEAK
+  /* Handed to WKScriptMessage and WKFrameInfo; cleared in -dealloc. */
+  _GSWKWebViewRef          *_webViewRef;
+#endif
 
   /* Mirrored state (so KVO-style getters are cheap). */
   NSURL    *_currentURL;
@@ -299,8 +316,26 @@ GSWKUpdateAllViewActivity(void)
   return [self initWithFrame:NSMakeRect(0, 0, 800, 600)];
 }
 
+#if !GSWK_ZEROING_WEAK
+- (_GSWKWebViewRef *)_webViewRef
+{
+  if (_webViewRef == nil) {
+    _webViewRef = [[_GSWKWebViewRef alloc] init];
+    _webViewRef->view = self;
+  }
+  return _webViewRef;
+}
+#endif
+
 - (void)dealloc
 {
+#if !GSWK_ZEROING_WEAK
+  if (_webViewRef != nil) {
+    _webViewRef->view = nil;
+    [_webViewRef release];
+    _webViewRef = nil;
+  }
+#endif
   [GSWKLiveViews removeObject:self];
   [NSObject cancelPreviousPerformRequestsWithTarget:self];
   [[_configuration userContentController] _removeWebView:self];

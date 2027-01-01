@@ -16,14 +16,20 @@
 {
   id _body;
   NSString *_name;
-  WKWebView *_webView;       /* weak */
+#if GSWK_ZEROING_WEAK
+  __weak WKWebView *_webView;
+#else
+  _GSWKWebViewRef *_webViewRef;   /* nil once the view has gone */
+#endif
   WKFrameInfo *_frameInfo;
   WKContentWorld *_world;
 }
 
 @synthesize body = _body;
 @synthesize name = _name;
+#if GSWK_ZEROING_WEAK
 @synthesize webView = _webView;
+#endif
 @synthesize frameInfo = _frameInfo;
 @synthesize world = _world;
 
@@ -37,7 +43,11 @@
   if (self != nil) {
     _name      = [name copy];
     _body      = [body copy];
+#if GSWK_ZEROING_WEAK
     _webView   = webView;
+#else
+    _webViewRef = [[_GSWKWebViewRef refForWebView:webView] retain];
+#endif
     _frameInfo = [frame retain];
     _world     = [world retain];
   }
@@ -50,7 +60,17 @@
   [_body release];
   [_frameInfo release];
   [_world release];
+#if !GSWK_ZEROING_WEAK
+  [_webViewRef release];
+#endif
   [super dealloc];
 }
+
+#if !GSWK_ZEROING_WEAK
+- (WKWebView *)webView
+{
+  return (_webViewRef != nil) ? _webViewRef->view : nil;
+}
+#endif
 
 @end

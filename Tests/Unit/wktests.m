@@ -739,6 +739,184 @@ static void download_decide(WKWebView *v, NSString *url)
     decision:^(NSInteger policy) { (void)policy; }];
 }
 
+/* Delegates are weak, as on Apple: the view never retains them, and a
+ * delegate that has gone away reads as nil.  Each read is inside its own
+ * pool, since a weak read retains and autoreleases.  Without zeroing weak
+ * references (configure says so) only "not retained" can hold, and the
+ * test says that zeroing was not checked rather than passing it.  It never
+ * reads a pointer to a freed delegate there. */
+/* The mode comes from configure (config.make), as for the library. */
+#ifndef GSWK_ZEROING_WEAK
+#  error "GSWK_ZEROING_WEAK is not set: run ./configure"
+#endif
+
+static id d6_nav(WKWebView *v)
+{
+  NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+  id d = (id)[v navigationDelegate];
+  [p release];
+  return d;   /* compared only, never messaged */
+}
+
+static id d6_ui(WKWebView *v)
+{
+  NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+  id d = (id)[v UIDelegate];
+  [p release];
+  return d;
+}
+
+static void test_WKWebView_weakDelegates(void)
+{
+  fprintf(stderr, "[WKWebView weak delegates]\n");
+  WKWebView *v = [WKWebView alloc];   /* deliberately leaked: never initialised */
+  NSObject *d1 = [[NSObject alloc] init];
+  NSObject *d2 = [[NSObject alloc] init];
+  NSUInteger before = [d1 retainCount];
+
+  [v setNavigationDelegate:(id <WKNavigationDelegate>)d1];
+  [v setUIDelegate:(id <WKUIDelegate>)d1];
+  EXPECT([d1 retainCount] == before, "setting the delegates doesn't retain them");
+  EXPECT(d6_nav(v) == d1 && d6_ui(v) == d1, "the delegates read back");
+
+  /* Replacing one, then setting nil. */
+  [v setNavigationDelegate:(id <WKNavigationDelegate>)d2];
+  EXPECT(d6_nav(v) == d2 && d6_ui(v) == d1, "replacing navigationDelegate leaves UIDelegate alone");
+  EXPECT([d1 retainCount] == before && [d2 retainCount] == before, "replacing retains neither");
+  [v setUIDelegate:nil];
+  EXPECT(d6_ui(v) == nil && d6_nav(v) == d2, "setting UIDelegate to nil clears only it");
+
+  /* A replaced delegate going away doesn't touch the current one. */
+  [v setUIDelegate:(id <WKUIDelegate>)d1];
+  [v setUIDelegate:(id <WKUIDelegate>)d2];
+  [d1 release];
+  EXPECT(d6_ui(v) == d2 && d6_nav(v) == d2, "freeing a replaced delegate changes nothing");
+
+#if GSWK_ZEROING_WEAK
+  [d2 release];
+  EXPECT(d6_nav(v) == nil, "a freed navigationDelegate reads as nil");
+  EXPECT(d6_ui(v) == nil, "a freed UIDelegate reads as nil");
+#else
+  fprintf(stderr, "  NOT CHECKED zeroing: this build has no zeroing weak references"
+                  " (see configure); clear delegates before freeing them\n");
+  [v setNavigationDelegate:nil];
+  [v setUIDelegate:nil];
+  [d2 release];
+#endif
+}
+
+/* The library and this test were built in the same weak-reference mode.
+ * Read from the library's own ivars, so it needs nothing exported. */
+static void test_weakMode_agrees(void)
+{
+  fprintf(stderr, "[weak-reference mode]\n");
+  BOOL libNative = class_getInstanceVariable([WKScriptMessage class], "_webView") != NULL;
+  BOOL libFallback = class_getInstanceVariable([WKScriptMessage class], "_webViewRef") != NULL;
+  fprintf(stderr, "  library: %s; test: %s\n",
+          libNative ? "native" : (libFallback ? "fallback" : "unknown"),
+          GSWK_ZEROING_WEAK ? "native" : "fallback");
+  EXPECT(libNative != libFallback, "the library has exactly one storage for webView");
+  EXPECT(libNative == (GSWK_ZEROING_WEAK ? YES : NO), "the library and the test use the same mode");
+#if GSWK_ZEROING_WEAK
+  /* __weak ivars must be unregistered when their owner goes. */
+  SEL destruct = sel_registerName(".cxx_destruct");
+  EXPECT(class_respondsToSelector([WKScriptMessage class], destruct)
+         && class_respondsToSelector([WKFrameInfo class], destruct)
+         && class_respondsToSelector([WKDownload class], destruct),
+         "classes with __weak ivars clean them up (.cxx_destruct)");
+#endif
+}
+
+/* A message's or frame's webView is weak, as on Apple: holding one
+ * doesn't keep the view, and once the view has gone it reads as nil.
+ * The same in both modes. */
+static id bp_view(id o)
+{
+  NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+  id v = [o webView];
+  [p release];
+  return v;   /* compared only */
+}
+
+static void test_webView_backPointers(void)
+{
+  fprintf(stderr, "[WKScriptMessage/WKFrameInfo webView]\n");
+  WKWebView *v = [WKWebView alloc];   /* never initialised; released below */
+  NSUInteger before = [v retainCount];
+  WKFrameInfo *f = [[WKFrameInfo alloc]
+      _initWithMainFrame:YES request:nil securityOrigin:nil webView:v];
+  WKScriptMessage *m = [[WKScriptMessage alloc]
+      _initWithName:@"bridge" body:@"x" webView:v frameInfo:f
+              world:[WKContentWorld pageWorld]];
+  /* Copy in its own pool: in native mode the copy's weak read of the view
+   * autoreleases it, and that must drain before the view's life is checked. */
+  WKFrameInfo *c;
+  {
+    NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+    c = [f copy];   /* owned; released below */
+    [p release];
+  }
+  EXPECT(bp_view(m) == v, "message webView is the view while it lives");
+  EXPECT(bp_view(f) == v, "frame webView is the view while it lives");
+  EXPECT(bp_view(c) == v, "a copied frame names the same view");
+  EXPECT([v retainCount] == before, "holding them doesn't retain the view");
+
+  /* One freed before the view: its weak storage must be cleaned up, and
+   * the view's going must not touch it. */
+  WKScriptMessage *early = [[WKScriptMessage alloc]
+      _initWithName:@"early" body:nil webView:v frameInfo:nil
+              world:[WKContentWorld pageWorld]];
+  [early release];
+
+  [v release];
+  EXPECT(bp_view(m) == nil, "message webView is nil once the view has gone");
+  EXPECT(bp_view(f) == nil, "frame webView is nil once the view has gone");
+  EXPECT(bp_view(c) == nil, "copied frame webView is nil once the view has gone");
+  WKFrameInfo *late;
+  {
+    NSAutoreleasePool *p = [[NSAutoreleasePool alloc] init];
+    late = [c copy];   /* owned; released below */
+    [p release];
+  }
+  EXPECT(bp_view(late) == nil, "a frame copied after the view has gone names none");
+  WKScriptMessage *n = [[[WKScriptMessage alloc]
+      _initWithName:@"n" body:nil webView:nil frameInfo:nil
+              world:[WKContentWorld pageWorld]] autorelease];
+  EXPECT(bp_view(n) == nil, "a message made without a view has none");
+  [late release];
+  [c release];
+  [m release];
+  [f release];
+}
+
+/* A download stops naming its view when the engine is done with it
+ * (-_detach; the view's teardown detaches every running download).  With
+ * zeroing weak references it also reads nil if the view goes first. */
+@interface WKDownload (_TestDetach)
+- (void)_detach;
+@end
+
+static void test_WKDownload_webView(void)
+{
+  fprintf(stderr, "[WKDownload webView]\n");
+  NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:@"http://h/d.bin"]];
+  WKWebView *v = [WKWebView alloc];   /* never initialised; released below in native mode */
+  WKDownload *d = [[[WKDownload alloc] _initWithEngineHandle:nil request:req
+                                                     webView:v] autorelease];
+  EXPECT(bp_view(d) == v, "a download names its view");
+  [d _detach];
+  EXPECT(bp_view(d) == nil, "a detached download names none");
+#if GSWK_ZEROING_WEAK
+  WKDownload *e = [[[WKDownload alloc] _initWithEngineHandle:nil request:req
+                                                     webView:v] autorelease];
+  [v release];
+  EXPECT(bp_view(e) == nil, "a download whose view went first names none");
+#else
+  fprintf(stderr, "  NOT CHECKED view freed before detach: fallback mode relies on"
+                  " the view's teardown detaching its downloads\n");
+#endif
+}
+
 static void download_start(WKWebView *v, NSString *url)
 {
   NSURLRequest *req = [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
@@ -1477,6 +1655,10 @@ int main(int argc, const char *argv[])
   test_WKDownload();
   test_WKWebViewConfiguration_processPool_swap();
   test_WKWebViewConfiguration_websiteDataStore_swap();
+  test_weakMode_agrees();
+  test_WKWebView_weakDelegates();
+  test_webView_backPointers();
+  test_WKDownload_webView();
 
   fprintf(stderr, "\n==== %d passed, %d failed ====\n", g_pass, g_fail);
   [pool release];
